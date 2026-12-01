@@ -13,6 +13,7 @@ from core import settings
 from core.schemas import WebResult
 from features import ask
 from features.web_search import WebSearchBudgetExceeded, tavily_search
+from ui.components import empty_state, info_note, page_header, status_badge, status_text
 
 PRIVACY_NOTICE = "Web search sends your query (not your files) to Tavily."
 WEB_LANG_NOTE = (
@@ -21,8 +22,11 @@ WEB_LANG_NOTE = (
 
 
 def render() -> None:
-    st.header("Ask my library")
-    st.caption(WEB_LANG_NOTE)
+    page_header(
+        "Ask my library",
+        "Answers come only from your uploaded papers, with page citations.",
+    )
+    info_note(WEB_LANG_NOTE)
 
     question = st.text_area("Your question", height=80, key="ask_question")
     col_ask, col_web = st.columns([0.7, 0.3])
@@ -35,7 +39,7 @@ def render() -> None:
             help=PRIVACY_NOTICE if web_enabled else "Disabled by the web_search_ask setting.",
         )
         if web_enabled:
-            st.caption(PRIVACY_NOTICE)
+            st.caption(PRIVACY_NOTICE)  # small print beside the control (a box wraps here)
 
     if not st.button("Ask", type="primary", disabled=not question.strip()):
         _render_history()
@@ -64,15 +68,17 @@ def _render_library_answer(result: dict) -> None:
         return
     st.markdown(result["answer"])
     for source in result["sources"]:
-        marker = "✅" if source["verified"] else "⚠️"
         year = source["year"] or "n.d."
-        with st.expander(f"{marker} {source['title']} ({year}), p. {source['page']}"):
+        # Expander labels are plain text, so use the text form of the badge.
+        label = f"{status_text(bool(source['verified']))} — {source['title']} ({year}), "
+        with st.expander(f"{label}p. {source['page']}"):
             st.markdown(f"**Quote:** {source['quote']}")
             st.text(source["text"][:1200])
 
 
 def _render_web_section(question: str) -> None:
     st.subheader("From the web (not verified — check sources before citing)")
+    st.markdown(status_badge("web"), unsafe_allow_html=True)
     try:
         with st.spinner("Searching the web…"):
             results: list[WebResult] = tavily_search(question)
@@ -83,7 +89,7 @@ def _render_web_section(question: str) -> None:
         st.error(f"Web search failed: {exc}")
         return
     if not results:
-        st.caption("No web results found.")
+        empty_state("No web results found.")
         return
     try:
         from core.llm import chat_json

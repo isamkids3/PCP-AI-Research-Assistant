@@ -16,6 +16,7 @@ import pandas as pd
 import streamlit as st
 
 from core.db import count_rows, select_all
+from ui.components import empty_state, page_header
 
 WEB_CAP_KEY = "WEB_SEARCH_DAILY_CAP"
 
@@ -71,7 +72,7 @@ def _web_search_usage() -> tuple[int, int, int]:
 
 
 def render() -> None:
-    st.header("Usage")
+    page_header("Usage", "Evidence of real use: what was done in the app, and when.")
     try:
         events = _events()
     except Exception as exc:  # noqa: BLE001 — never crash the app
@@ -79,7 +80,7 @@ def render() -> None:
         return
 
     if not events:
-        st.info("No events recorded yet.")
+        empty_state("No events recorded yet.", "Every action in the app is logged here.")
         return
 
     # Counts per event type
@@ -129,7 +130,7 @@ def render() -> None:
             day += step
         st.bar_chart(pd.DataFrame(rows).set_index("date"))
     else:
-        st.caption("No dated events yet.")
+        empty_state("No dated events yet.")
 
     # Last 50 events
     st.subheader("Last 50 events")

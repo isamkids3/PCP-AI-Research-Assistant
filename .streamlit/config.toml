@@ -1,0 +1,81 @@
+# Theme: a calm, scholarly "reading room" (Person D).
+# Written for Streamlit 1.67.0 — every option below exists in that version
+# (checked with streamlit.config.get_config_options()).
+#
+# Palette (all text pairs meet WCAG AA; ratios measured against the page background):
+#   paper   #FAF7F0  page background        ink    #1F1D1A  body text (15.7:1)
+#   vellum  #F1ECE1  sidebar, cards, inputs  teal   #0F5E5B  the one accent (7.1:1)
+#   rule    #DDD5C5  hairlines               edge   #8F877A  input borders (3.3:1)
+# Status colours (text on their tint, all >= 5.6:1):
+#   verified = green, possible/unverified = amber (yellow*), not found/issue = muted red,
+#   web/unverified source = grey. Violet is mapped to grey: no purple anywhere.
+#
+# Fonts come from Google Fonts (loaded by the browser; no files in the repo).
+# If the font CSS can't load, the generic fallbacks (serif / sans-serif) are used.
+
+[theme]
+base = "light"
+
+backgroundColor = "#FAF7F0"
+secondaryBackgroundColor = "#F1ECE1"
+textColor = "#1F1D1A"
+primaryColor = "#0F5E5B"
+linkColor = "#0F5E5B"
+linkUnderline = true
+borderColor = "#8F877A"
+showWidgetBorder = true
+showSidebarBorder = true
+
+# Serif headings, legible sans-serif body text and tables.
+headingFont = "'Source Serif 4':https://fonts.googleapis.com/css2?family=Source+Serif+4:wght@500;600;700&display=swap, serif"
+font = "'Source Sans 3':https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;600;700&display=swap, sans-serif"
+codeFont = "monospace"
+baseFontSize = 16
+headingFontWeights = [600, 600, 600, 600, 600, 600]
+headingFontSizes = ["2.25rem", "1.75rem", "1.375rem", "1.125rem", "1rem", "0.875rem"]
+
+# Quiet corners and roomy page margins.
+baseRadius = "0.375rem"
+buttonRadius = "0.375rem"
+paddingTop = "3rem"
+paddingBottom = "4rem"
+
+# Tables: a paper-coloured header row with ink text and soft rules.
+dataframeHeaderBackgroundColor = "#EDE6D8"
+dataframeHeaderTextColor = "#1F1D1A"
+dataframeBorderColor = "#DDD5C5"
+
+metricValueFontSize = "2rem"
+
+# Basic palette, used by st.info/st.success/st.warning/st.error, st.badge and colored text.
+# blue -> teal, so info boxes share the single accent instead of adding a second hue.
+blueColor = "#0F5E5B"
+blueBackgroundColor = "#E2EFEC"
+blueTextColor = "#0F5E5B"
+greenColor = "#2E7D4F"
+greenBackgroundColor = "#E6F1E8"
+greenTextColor = "#1E6B3E"
+yellowColor = "#B07A10"
+yellowBackgroundColor = "#FBF0D9"
+yellowTextColor = "#7A4F00"
+orangeColor = "#B07A10"
+orangeBackgroundColor = "#FBF0D9"
+orangeTextColor = "#7A4F00"
+redColor = "#B5483F"
+redBackgroundColor = "#F8E6E3"
+redTextColor = "#9A3832"
+grayColor = "#7A746A"
+grayBackgroundColor = "#ECE8E0"
+grayTextColor = "#55514A"
+violetColor = "#7A746A"
+violetBackgroundColor = "#ECE8E0"
+violetTextColor = "#55514A"
+
+# Charts (Usage tab): teal first, then muted earth tones. No purple.
+chartCategoricalColors = ["#0F5E5B", "#B07A10", "#5C7F67", "#9A3832", "#7A746A", "#3E6A8A"]
+
+[theme.sidebar]
+backgroundColor = "#F1ECE1"
+secondaryBackgroundColor = "#FAF7F0"
+headingFont = "'Source Serif 4':https://fonts.googleapis.com/css2?family=Source+Serif+4:wght@500;600;700&display=swap, serif"
+headingFontWeights = [600, 600, 600, 600, 600, 600]

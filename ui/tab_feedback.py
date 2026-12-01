@@ -2,16 +2,25 @@
 
 from __future__ import annotations
 
+from html import escape
+
 import streamlit as st
 
 from features import feedback
 from features.feedback import GENERAL
+from ui.components import empty_state, page_header, status_badge
+
+_EMPTY_MESSAGES = {
+    "open": ("No open items.", "Everything is ticked off, or nothing has been extracted yet."),
+    "done": ("No completed items yet.", "Tick an item's box when you have dealt with it."),
+    "all": ("No feedback items yet.", "Paste your supervisor's comments above and press Extract."),
+}
 
 
 def render() -> None:
-    st.header("Feedback tracker")
-    st.caption(
-        "Paste supervisor comments (an email or copied text) and turn them into a checklist."
+    page_header(
+        "Feedback tracker",
+        "Paste supervisor comments (an email or copied text) and turn them into a checklist.",
     )
 
     pasted = st.text_area("Supervisor feedback", height=200, key="feedback_pasted")
@@ -29,6 +38,9 @@ def render() -> None:
     except Exception as exc:  # noqa: BLE001
         st.error(f"Something went wrong: {exc}")
         return
+
+    if not items:
+        empty_state(*_EMPTY_MESSAGES.get(filter_mode, _EMPTY_MESSAGES["all"]))
 
     by_chapter = _group_by_chapter(items)
     _render_progress_bars(by_chapter)
@@ -59,7 +71,6 @@ def _render_progress_bars(by_chapter: dict[str, list[dict]]) -> None:
 def _render_item(item: dict) -> None:
     item_id = str(item["id"])
     stored_done = bool(item.get("done"))
-    verified = "✅" if item.get("verified") else "⚠️"
     col_check, col_body, col_edit = st.columns([0.08, 0.82, 0.10])
     with col_check:
         done = st.checkbox(
@@ -78,8 +89,13 @@ def _render_item(item: dict) -> None:
                 st.session_state[f"done_{item_id}"] = stored_done
                 st.error(f"Could not save: {exc}")
     with col_body:
-        st.markdown(f"{verified} **{item.get('comment', '')}**")
-        st.markdown(f"&rarr; {item.get('action', '')}")
+        # Verified = the comment was found word for word in the pasted text.
+        # Comment/action come from the LLM or the user, so escape them before HTML.
+        st.markdown(
+            f"{status_badge(bool(item.get('verified')))} **{escape(item.get('comment') or '')}**",
+            unsafe_allow_html=True,
+        )
+        st.markdown(f"&rarr; {escape(item.get('action') or '')}", unsafe_allow_html=True)
     with col_edit:
         if st.button("✎", key=f"edit_{item_id}", help="Edit"):
             st.session_state[f"editing_{item_id}"] = True
