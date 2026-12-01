@@ -1,0 +1,30 @@
+{
+  "id": "https://openalex.org/W5555555555",
+  "doi": "https://doi.org/10.2000/qrs456",
+  "title": "Qualitative methods in education research: a systematic review",
+  "publication_year": 2019,
+  "cited_by_count": 128,
+  "abstract_inverted_index": {
+    "A": [0],
+    "systematic": [1],
+    "review": [2],
+    "of": [3],
+    "qualitative": [4],
+    "methodology": [5],
+    "in": [6],
+    "education": [7],
+    "studies": [8],
+    "2000-2018": [9]
+  },
+  "referenced_works": [
+    "https://openalex.org/W1111111111",
+    "https://openalex.org/W2222222222",
+    "https://openalex.org/W3333333333",
+    "https://openalex.org/W4444444444",
+    "https://openalex.org/W6666666666"
+  ],
+  "open_access": {
+    "is_oa": true,
+    "oa_url": "https://doi.org/10.2000/qrs456"
+  }
+}
