@@ -1,0 +1,79 @@
+{
+  "papers": [
+    {
+      "id": "p-alpha",
+      "title": "Bilingual education in Malaysian primary schools",
+      "authors": "Tan, A.",
+      "year": 2020,
+      "doi": "10.1000/alpha",
+      "openalex_id": null,
+      "language": "EN",
+      "source": "uploaded",
+      "status": "active"
+    },
+    {
+      "id": "p-beta",
+      "title": "Teacher beliefs and classroom practice",
+      "authors": "Lee, B.",
+      "year": 2021,
+      "doi": "10.1000/beta",
+      "openalex_id": null,
+      "language": "EN",
+      "source": "uploaded",
+      "status": "active"
+    },
+    {
+      "id": "p-gamma",
+      "title": "A local thesis not indexed anywhere",
+      "authors": "Ali, C.",
+      "year": 2019,
+      "doi": null,
+      "openalex_id": null,
+      "language": "BM",
+      "source": "uploaded",
+      "status": "active"
+    }
+  ],
+  "works": {
+    "10.1000/alpha": {
+      "id": "https://openalex.org/W1",
+      "doi": "https://doi.org/10.1000/alpha",
+      "title": "Bilingual education in Malaysian primary schools",
+      "publication_year": 2020,
+      "referenced_works": [
+        "https://openalex.org/W10",
+        "https://openalex.org/W11"
+      ],
+      "open_access": {"is_oa": true, "oa_url": "https://doi.org/10.1000/alpha"}
+    },
+    "10.1000/beta": {
+      "id": "https://openalex.org/W2",
+      "doi": "https://doi.org/10.1000/beta",
+      "title": "Teacher beliefs and classroom practice",
+      "publication_year": 2021,
+      "referenced_works": [
+        "https://openalex.org/W1",
+        "https://openalex.org/W10",
+        "https://openalex.org/W11"
+      ],
+      "open_access": null
+    },
+    "W10": {
+      "id": "https://openalex.org/W10",
+      "doi": "https://doi.org/10.1000/missing10",
+      "title": "Motivation and reading comprehension: a meta-analysis",
+      "publication_year": 2018,
+      "referenced_works": [],
+      "open_access": {"is_oa": true, "oa_url": "https://doi.org/10.1000/missing10"}
+    },
+    "W11": {
+      "id": "https://openalex.org/W11",
+      "doi": "https://doi.org/10.1000/missing11",
+      "title": "Second language acquisition theory and practice",
+      "publication_year": 2017,
+      "referenced_works": [],
+      "open_access": null
+    }
+  },
+  "title_search_results": []
+}
