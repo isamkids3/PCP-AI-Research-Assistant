@@ -2,7 +2,7 @@
 
 import streamlit as st
 
-from core.settings import LANGUAGE_LABEL, output_language_code
+from core.settings import LANGUAGE_LABEL, flag, output_language_code
 from features.library_summary import (
     LibrarySummary,
     PaperEntry,
@@ -19,6 +19,7 @@ from features.matrix import (
     process_paper,
     rerun_paper,
 )
+from ui.citation_graph_view import render_connections
 from ui.components import info_note
 
 SUMMARY_NOTE = "AI-written from your matrix — check the papers before citing."
@@ -156,3 +157,9 @@ def render() -> None:
     _suggested_section()
     with summary_slot:
         _summary_section(df, cells_by_paper, language)
+    with st.expander("Connections between your papers"):
+        if flag("citation_graph"):
+            try:
+                render_connections()
+            except Exception as e:  # noqa: BLE001 — one section must not break the tab
+                st.error(f"Connections view unavailable: {e}")
