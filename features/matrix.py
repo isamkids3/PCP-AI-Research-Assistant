@@ -310,14 +310,6 @@ def export_excel(df: pd.DataFrame) -> bytes:
     return buffer.getvalue()
 
 
-def get_quotes(paper_id: str) -> dict[str, dict]:
-    """Per-field {value, page, quote, verified} for the row expander."""
-    data = (
-        get_client().table("matrix_cells").select("*").eq("paper_id", paper_id).execute().data or []
-    )
-    return {cell["field"]: cell for cell in data}
-
-
 def get_suggested() -> list[dict]:
     """Suggested papers (accepted, no PDF yet) for the Library section."""
     client = get_client()

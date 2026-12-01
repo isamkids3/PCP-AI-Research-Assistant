@@ -7,10 +7,9 @@ to pick_seed or END. Recursion limit 100; the real limits (max_depth, max_candid
 are enforced in code. Graph updates stream to the on_update callback; the Discover
 tab renders the graph's Mermaid diagram.
 
-Dependencies on other people's files (all may still be stubs during the build):
-core.llm.chat_json (A), core.db (D), core.events (D), core.settings (D).
-They are called defensively: a stub or failure degrades the run (screening
-becomes 'uncertain'), it never crashes it."""
+Dependencies on other people's files: core.llm.chat_json (A), core.db (D),
+core.events (D), core.settings (D). They are called defensively: a failure
+degrades the run (screening becomes 'uncertain'), it never crashes it."""
 
 from __future__ import annotations
 
@@ -50,7 +49,7 @@ class SnowballState(TypedDict, total=False):
 
 
 def _get_setting(key: str, default: str) -> str:
-    """core.settings.get_setting (Person D's), defaulting safely if still a stub."""
+    """core.settings.get_setting, defaulting safely if the settings table cannot be read."""
     from core import settings
 
     try:
@@ -100,7 +99,7 @@ def _db_insert(table: str, rows: list[dict]) -> None:
 
 
 def _chat_json(messages: list[dict], schema: type) -> Any:
-    """core.llm.chat_json (Person A's); may raise LLMError or be a stub."""
+    """core.llm.chat_json (Person A's); may raise LLMError."""
     from core import llm
 
     return llm.chat_json(messages, schema)
@@ -127,8 +126,8 @@ def _work_oa_url(work: dict) -> str | None:
 def _screen_one(candidate: Candidate, criteria: str, language: str) -> Screen:
     """Screen one candidate against the inclusion criteria via chat_json.
 
-    No abstract -> uncertain / 'No abstract available'. A chat_json failure or
-    stub also degrades to uncertain rather than crashing the run."""
+    No abstract -> uncertain / 'No abstract available'. A chat_json failure
+    also degrades to uncertain rather than crashing the run."""
     if not candidate.abstract:
         return Screen(
             decision="uncertain",

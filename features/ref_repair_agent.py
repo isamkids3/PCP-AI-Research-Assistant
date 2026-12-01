@@ -122,7 +122,7 @@ def _log_step(tool: str, args: dict, result: str) -> None:
 
 
 def _flag(name: str, default: bool) -> bool:
-    """core.settings.flag (Person D's), defaulting safely if still a stub."""
+    """core.settings.flag, defaulting safely if the settings table cannot be read."""
     from core import settings
 
     try:

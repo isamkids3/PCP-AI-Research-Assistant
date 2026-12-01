@@ -25,23 +25,27 @@ always verbatim in the source's original language** so verification works.
 
 ## Setup
 
-Requires Python 3.11.
+Requires Python 3.11 (pinned in `.python-version`; Streamlit Cloud deploys 3.11).
+If your `.venv` was created with another version, delete it and recreate it:
 
 ```bash
 py -3.11 -m venv .venv
-.venv/Scripts/python -m pip install -r requirements.txt   # Windows
-# macOS/Linux: .venv/bin/python -m pip install -r requirements.txt
+.venv/Scripts/python -m pip install -r requirements-dev.txt   # Windows
+# macOS/Linux: .venv/bin/python -m pip install -r requirements-dev.txt
 cp .streamlit/secrets.example.toml .streamlit/secrets.toml
 ```
+
+`requirements.txt` holds only what the app needs at runtime (Streamlit Cloud
+installs it); `requirements-dev.txt` adds `pytest` and `ruff`.
 
 Then fill in `.streamlit/secrets.toml` (never committed):
 
 - `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_MAX_INPUT_TOKENS` — the
   ILMU API (OpenAI-compatible endpoint)
-- `SUPABASE_URL`, `SUPABASE_KEY` — Project URL and anon key from
-  Supabase → Project Settings → API. The anon key is safe for this app as
-  long as Row Level Security is left default (no public policies); use the
-  service-role key only if you deliberately disable RLS and accept the risk.
+- `SUPABASE_URL`, `SUPABASE_KEY` — Project URL and the **service-role** key from
+  Supabase → Project Settings → API. The key is only used on the Streamlit
+  server and never reaches the browser; with RLS enabled (see below) the public
+  anon key has no access at all.
 - `TAVILY_API_KEY` — from app.tavily.com (free plan)
 - `WEB_SEARCH_DAILY_CAP` — max Tavily calls per day across the app
 - `APP_PASSWORD` — the app's password gate
@@ -52,7 +56,7 @@ Then fill in `.streamlit/secrets.toml` (never committed):
 
 ```bash
 .venv/Scripts/streamlit run app.py
-.venv/Scripts/pytest          # tests — no network calls
+.venv/Scripts/pytest          # tests — offline: tests/conftest.py blocks Supabase
 .venv/Scripts/ruff check .    # lint (line length 100)
 ```
 
@@ -67,14 +71,22 @@ Then fill in `.streamlit/secrets.toml` (never committed):
 4. Smoke test: `insert into settings (key, value) values ('language', 'EN');`
    then `select * from settings;`.
 
-Schema changes after Step 0 go in **new** numbered files
-(`sql/NN_d_<change>.sql`) — `00_schema.sql` is frozen. No `sql/NN_*` change
-files exist yet, so `00_schema.sql` is still the whole schema.
+5. Switch `SUPABASE_KEY` to the service-role key, check the app still works,
+   **then** run `sql/01_d_enable_rls.sql` (in that order — see below).
 
-**Row Level Security:** `00_schema.sql` does not create RLS policies, so the
-anon key has full table access. That is acceptable for this single-user app
-(the password gate protects the UI), but do not expose the Supabase URL/key
-in any public client other than this app.
+Schema changes after Step 0 go in **new** numbered files
+(`sql/NN_d_<change>.sql`) — `00_schema.sql` is frozen. Change files so far:
+
+| File | What it does |
+|---|---|
+| `sql/01_d_enable_rls.sql` | Enables Row Level Security on all 12 tables, with no policies |
+
+**Row Level Security:** without RLS, anyone holding the anon key (which
+Supabase treats as public) could read and change every table through the REST
+API. `01_d_enable_rls.sql` turns RLS on with no policies, so the anon key gets
+nothing, while the server-side service-role key (which bypasses RLS) keeps
+working. Run it only after the app uses the service-role key, or the app loses
+access to its data.
 
 ## Deploying to Streamlit Community Cloud
 
@@ -140,11 +152,12 @@ change). Working against an unfinished teammate contract? Mock it in tests
   `.streamlit/secrets.example.toml` to `.streamlit/secrets.toml` and fill in
   the two Supabase values (they are in the example file now). Every
   DB-backed feature needs them.
-- **`DBError: SUPABASE_URL / SUPABASE_KEY missing` in tests** — DB access is
-  mocked in `tests/test_db.py`, `tests/test_feedback.py` and
-  `tests/test_ask.py`; if a test from another owner hits the real
-  `st.secrets`, it should patch `get_client` the same way (see
-  `tests/test_db.py` for the pattern).
+- **`DBError: No database in tests`** — `tests/conftest.py` replaces every
+  `get_client` with a stub so no test can reach Supabase. A test that needs
+  data must patch `get_client` (or the helper it calls) with a fake in its own
+  fixture — see `tests/test_db.py` and `tests/test_matrix.py` for the pattern.
+- **App lost all data after running `01_d_enable_rls.sql`** — `SUPABASE_KEY`
+  is still the anon key. Replace it with the service-role key.
 - **Editor shows "unrecognized import streamlit"** — point your IDE's Python
   interpreter at `.venv/Scripts/python.exe` (VS Code: `Ctrl+Shift+P` →
   *Python: Select Interpreter*). The code itself is fine; the IDE is just

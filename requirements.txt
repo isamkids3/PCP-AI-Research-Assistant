@@ -15,6 +15,3 @@ rapidfuzz==3.14.6
 rank_bm25==0.2.2
 pandas==3.1.2
 openpyxl==3.1.5
-pytest==9.2.0
-# Dev tooling (not a runtime dependency of the app)
-ruff==0.17.6
