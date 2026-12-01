@@ -1,11 +1,12 @@
 """User-action logging to the `events` table (evidence of real use). Owner: Person D.
 
-Never raises: logging must not break the feature that triggered it.
+Errors are swallowed and printed to the console: logging must never break a feature.
 """
 
 from __future__ import annotations
 
 import json
+import sys
 from datetime import UTC, datetime
 
 from core.db import get_client
@@ -21,5 +22,5 @@ def log_event(event_type: str, detail: dict) -> None:
                 "created_at": datetime.now(UTC).isoformat(),
             }
         ).execute()
-    except Exception:  # noqa: BLE001 — logging failures must not break features
-        pass
+    except Exception as exc:  # noqa: BLE001 — logging failures must not break features
+        print(f"[events] log_event({event_type!r}) failed: {exc}", file=sys.stderr)

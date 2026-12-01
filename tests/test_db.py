@@ -29,16 +29,17 @@ class FakeQuery:
     def __init__(self, data: list[dict[str, Any]] | None = None, error: Exception | None = None):
         self.data = data if data is not None else []
         self.error = error
+        self.calls: list[Any] = []
 
     def select(self, *_args):
         return self
 
     def insert(self, row):
-        self.inserted = row
+        self.calls.append(("insert", row))
         return self
 
-    def upsert(self, row):
-        self.inserted = row
+    def upsert(self, row, on_conflict=None):
+        self.calls.append(("upsert", row, on_conflict))
         return self
 
     def eq(self, *_args, **_kwargs):
@@ -53,8 +54,12 @@ class FakeQuery:
     def execute(self) -> FakeResult:
         if self.error:
             raise self.error
-        if hasattr(self, "inserted") and not self.data:
-            return FakeResult([{**self.inserted, "id": "uuid-1"}])
+        if self.calls and not self.data:
+            last = self.calls[-1]
+            rows = last[1]
+            if isinstance(rows, list):
+                return FakeResult([{**row, "id": "uuid-1"} for row in rows])
+            return FakeResult([{**rows, "id": "uuid-1"}])
         return FakeResult(self.data)
 
 
@@ -93,7 +98,7 @@ def test_get_client_missing_secrets(monkeypatch):
             raise KeyError(key)
 
     monkeypatch.setattr(db.st, "secrets", EmptySecrets(), raising=False)
-    monkeypatch.setattr(db, "_client", None)
+    db.get_client.clear()
     with pytest.raises(DBError, match="SUPABASE_URL"):
         db.get_client()
 
@@ -142,6 +147,77 @@ def test_get_pages_null_text_becomes_empty(client):
     assert db.get_pages("u1") == {1: ""}
 
 
+# --- db.insert_pages ---------------------------------------------------------
+
+
+def test_insert_pages_batches_of_50(client):
+    set_table(client, "pages", FakeQuery())
+    pages = {i: f"text {i}" for i in range(1, 121)}  # 120 pages
+    db.insert_pages("u1", pages)
+    q = get_table(client, "pages")
+    batches = [rows for kind, rows in q.calls if kind == "insert"]
+    assert len(batches) == 3  # 50 + 50 + 20
+    assert len(batches[-1]) == 20
+    assert batches[-1][0]["page_no"] == 101
+    assert batches[-1][0]["paper_id"] == "u1"
+
+
+def test_insert_pages_single_batch(client):
+    set_table(client, "pages", FakeQuery())
+    db.insert_pages("u1", {1: "a", 2: "b"})
+    q = get_table(client, "pages")
+    assert len(q.calls) == 1
+    assert [row["page_no"] for row in q.calls[0][1]] == [1, 2]
+
+
+def test_insert_pages_failure_raises_dberror(client):
+    set_table(client, "pages", FakeQuery(error=RuntimeError("boom")))
+    with pytest.raises(DBError, match="insert pages"):
+        db.insert_pages("u1", {1: "a"})
+
+
+# --- db.upsert_rows / db.select_rows ----------------------------------------
+
+
+def test_upsert_rows_without_conflict(client):
+    set_table(client, "matrix_cells", FakeQuery())
+    db.upsert_rows("matrix_cells", [{"paper_id": "u1", "field": "aim"}])
+    kind, rows, on_conflict = get_table(client, "matrix_cells").calls[-1]
+    assert kind == "upsert"
+    assert rows == [{"paper_id": "u1", "field": "aim"}]
+    assert on_conflict is None
+
+
+def test_upsert_rows_with_conflict(client):
+    set_table(client, "settings", FakeQuery())
+    db.upsert_rows("settings", [{"key": "language", "value": "BM"}], on_conflict="key")
+    kind, _rows, on_conflict = get_table(client, "settings").calls[-1]
+    assert kind == "upsert"
+    assert on_conflict == "key"
+
+
+def test_upsert_rows_failure_raises_dberror(client):
+    set_table(client, "settings", FakeQuery(error=RuntimeError("boom")))
+    with pytest.raises(DBError, match="upsert rows"):
+        db.upsert_rows("settings", [{"key": "k", "value": "v"}])
+
+
+def test_select_rows_with_filters(client):
+    set_table(client, "papers", FakeQuery([{"id": "u1", "status": "active"}]))
+    assert db.select_rows("papers", status="active") == [{"id": "u1", "status": "active"}]
+
+
+def test_select_rows_columns(client):
+    set_table(client, "papers", FakeQuery([{"title": "A"}]))
+    assert db.select_rows("papers", columns="title") == [{"title": "A"}]
+
+
+def test_select_rows_failure_raises_dberror(client):
+    set_table(client, "papers", FakeQuery(error=RuntimeError("boom")))
+    with pytest.raises(DBError, match="select rows"):
+        db.select_rows("papers")
+
+
 # --- cache -------------------------------------------------------------------
 
 
@@ -163,7 +239,8 @@ def test_cache_get_failure_returns_none(client):
 def test_cache_set_upserts(client):
     set_table(client, "cache", FakeQuery())
     cache.cache_set("k", "v")
-    assert get_table(client, "cache").inserted == {"key": "k", "value": "v"}
+    _kind, rows, _oc = get_table(client, "cache").calls[-1]
+    assert rows == {"key": "k", "value": "v"}
 
 
 def test_cache_set_failure_is_silent(client):
@@ -187,14 +264,16 @@ def test_cache_json_bad_value_returns_none(client):
 def test_log_event_inserts_row(client):
     set_table(client, "events", FakeQuery())
     events.log_event("matrix_extracted", {"paper_id": "u1", "verified": 4})
-    inserted = get_table(client, "events").inserted
-    assert inserted["event_type"] == "matrix_extracted"
-    assert '"paper_id"' in inserted["detail"]
+    kind, rows = get_table(client, "events").calls[-1]
+    assert kind == "insert"
+    assert rows["event_type"] == "matrix_extracted"
+    assert '"paper_id"' in rows["detail"]
 
 
-def test_log_event_failure_is_silent(client):
+def test_log_event_failure_is_silent(client, capsys):
     set_table(client, "events", FakeQuery(error=RuntimeError("boom")))
     events.log_event("x", {})  # must not raise
+    assert "log_event" in capsys.readouterr().err
 
 
 # --- settings ----------------------------------------------------------------
@@ -219,7 +298,8 @@ def test_get_setting_failure_returns_default(client):
 def test_set_setting_upserts(client):
     set_table(client, "settings", FakeQuery())
     settings.set_setting("language", "BM")
-    assert get_table(client, "settings").inserted == {"key": "language", "value": "BM"}
+    _kind, rows, _oc = get_table(client, "settings").calls[-1]
+    assert rows == {"key": "language", "value": "BM"}
 
 
 def test_set_setting_failure_raises(client):
