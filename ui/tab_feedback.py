@@ -1,7 +1,9 @@
 """Feedback tab (Feature 3). Owner: Person D."""
 
-import streamlit as st
+from __future__ import annotations
+
+from features import feedback
 
 
 def render() -> None:
-    st.info("Coming soon")
+    feedback.render()

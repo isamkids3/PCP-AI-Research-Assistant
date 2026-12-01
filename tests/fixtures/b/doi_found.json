@@ -1,0 +1,14 @@
+{
+  "status": "ok",
+  "message": {
+    "DOI": "10.1234/example.2020",
+    "title": ["Deep Learning for Bahasa Melayu Sentiment Analysis"],
+    "author": [
+      {"given": "Aisyah", "family": "Mohd Noor"},
+      {"given": "Wei Lun", "family": "Tan"}
+    ],
+    "issued": {"date-parts": [[2020, 3, 12]]},
+    "container-title": ["Journal of Machine Learning Research"],
+    "type": "journal-article"
+  }
+}
