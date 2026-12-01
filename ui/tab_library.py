@@ -1,7 +1,8 @@
-"""Library & Matrix tab (Features 1 + 4, Section 5). Owner: Person A."""
+"""Library & Matrix tab (Features 1 + 4, Sections 5 + 8). Owner: Person A."""
 
 import streamlit as st
 
+from core.settings import get_setting
 from features.matrix import (
     ScannedPdfError,
     export_excel,
@@ -9,14 +10,23 @@ from features.matrix import (
     get_quotes,
     get_suggested,
     process_paper,
+    rerun_paper,
 )
 
 FIELDS = ["aim", "method", "sample", "findings", "limitations"]
 
 
+def _output_language() -> str:
+    """Global output language (Feature 4): settings table first, sidebar as fallback."""
+    stored = get_setting("language")
+    if stored in ("EN", "BM"):
+        return stored
+    return st.session_state.get("sidebar_language", "EN")
+
+
 def _upload_section() -> None:
     files = st.file_uploader("Upload one or more PDFs", type=["pdf"], accept_multiple_files=True)
-    language = st.session_state.get("sidebar_language", "EN")
+    language = _output_language()
     if not files:
         return
     if st.button("Extract matrix"):
@@ -61,6 +71,7 @@ def _matrix_table() -> None:
 
 def _quotes_expanders(df) -> None:
     st.subheader("Quotes")
+    other_language = "BM" if _output_language() == "EN" else "EN"
     for paper_id in df["Paper ID"]:
         quotes = get_quotes(paper_id)
         title = df.loc[df["Paper ID"] == paper_id, "Title"].iloc[0]
@@ -73,8 +84,14 @@ def _quotes_expanders(df) -> None:
                 page = f"p. {cell['page']}" if cell.get("page") else "page unknown"
                 st.markdown(f"**{field.capitalize()}** {mark} ({page})")
                 st.markdown(f"> {cell['quote']}")
-            if st.button("Re-run this paper", key=f"rerun_{paper_id}"):
-                st.info("Re-run needs the original PDF file — upload it again above.")
+            if st.button(f"Re-run in other language ({other_language})", key=f"rerun_{paper_id}"):
+                try:
+                    with st.spinner("Re-running extraction…"):
+                        rerun_paper(paper_id, other_language)
+                    st.success(f"Matrix re-extracted in {other_language}. Quotes stay verbatim.")
+                    st.rerun()
+                except Exception as exc:  # noqa: BLE001 — never crash the whole tab
+                    st.error(f"Re-run failed: {exc}")
 
 
 def _suggested_section() -> None:

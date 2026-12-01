@@ -9,7 +9,7 @@ import time
 import pandas as pd
 import streamlit as st
 
-from core.db import get_client, insert_paper
+from core.db import get_client, get_pages, insert_paper
 from core.llm import chat_json, estimate_tokens
 from core.pdf import extract_pages, is_probably_scanned, with_page_markers
 from core.text_utils import verify_quote
@@ -130,6 +130,13 @@ def process_paper(pdf_bytes: bytes, filename: str, output_language: str) -> str:
     )
     _save_pages(paper_id, pages)
 
+    # 4-7. Extract, verify, store, log — against the freshly saved pages.
+    _extract_and_store(paper_id, pages, output_language)
+    return paper_id
+
+
+def _extract_and_store(paper_id: str, pages: dict[int, str], output_language: str) -> None:
+    """Steps 3-7 for an already-saved paper (used by process_paper and re-runs)."""
     # 3. Whole paper if it fits the budget, otherwise the keyword fallback.
     budget = int(st.secrets["LLM_MAX_INPUT_TOKENS"] * 0.7)
     full_text = with_page_markers(pages)
@@ -166,7 +173,13 @@ def process_paper(pdf_bytes: bytes, filename: str, output_language: str) -> str:
 
     # 7. Log the event (evidence of real use).
     _log_extracted(paper_id, rows)
-    return paper_id
+
+
+def rerun_paper(paper_id: str, output_language: str) -> None:
+    """Re-run the extraction for a paper already in the library (Feature 4: e.g. the
+    same paper again in the other output language). Replaces its cells."""
+    pages = get_pages(paper_id)
+    _extract_and_store(paper_id, pages, output_language)
 
 
 def _save_pages(paper_id: str, pages: dict[int, str]) -> None:

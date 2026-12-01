@@ -1,6 +1,7 @@
 """Tests for Feature 1 (literature matrix). chat_json, core.db and core.events are
 mocked — no network, no real database. PDFs are generated in-test with PyMuPDF."""
 
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -9,6 +10,8 @@ from openpyxl import load_workbook
 from features import matrix
 from features.matrix import ScannedPdfError, export_excel, get_matrix, process_paper
 from features.matrix_schemas import Cell, PaperExtraction
+
+FIXTURE_DIR = Path(__file__).parent / "fixtures" / "a"
 
 
 def make_pdf(page_texts: list[str]) -> bytes:
@@ -220,3 +223,64 @@ def test_get_matrix_and_excel_export(db, secrets, monkeypatch):
     headers = [c.value for c in ws[1]]
     assert "Aim" in headers and "Limitations" in headers
     assert ws.max_row == 2  # header + one paper
+
+
+MALAY_PAGES = {
+    1: (
+        "Kajian ini bertujuan untuk meneroka persepsi guru-guru sekolah rendah terhadap "
+        "penggunaan teknologi maklumat dalam pengajaran dan pembelajaran."
+    ),
+    2: (
+        "Dapatan kajian menunjukkan bahawa kebanyakan guru mempunyai sikap positif "
+        "terhadap teknologi."
+    ),
+}
+
+
+def test_bm_prompt_asks_for_malay_values(db, secrets, monkeypatch):
+    pdf = make_pdf([MALAY_PAGES[1], MALAY_PAGES[2]])
+    with patch.object(matrix, "chat_json", return_value=fake_extraction(None, 1)) as cj:
+        process_paper(pdf, "kajian.pdf", "BM")
+    prompt = cj.call_args.args[0][0]["content"]
+    assert "Bahasa Melayu" in prompt  # values must be written in BM
+    # Quotes stay verbatim in the paper's original language, never translated.
+    assert "ORIGINAL language" in prompt and "never" in prompt
+
+
+def test_bm_quote_verification_on_malay_text(db, secrets, monkeypatch):
+    from core.text_utils import verify_quote
+
+    fixture = (  # tests/fixtures/a/malay_sample.txt
+        (FIXTURE_DIR / "malay_sample.txt").read_text(encoding="utf-8")
+    )
+    pages = {1: fixture}
+    # A verbatim Malay quote from the fixture verifies (5+ words, fuzzy >= 90).
+    quote = "kekangan masa dan kemudahan infrastuktur menjadi halangan utama"
+    verified, page = verify_quote(quote, pages, 1)
+    assert verified is True
+    assert page == 1
+    # And end to end: the BM extraction flow stores verified cells.
+    pdf = make_pdf([MALAY_PAGES[1], MALAY_PAGES[2]])
+    extraction = fake_extraction(
+        "kebanyakan guru mempunyai sikap positif terhadap penggunaan teknologi", 2
+    )
+    with patch.object(matrix, "chat_json", return_value=extraction):
+        process_paper(pdf, "kajian.pdf", "BM")
+    cells = db.tables["matrix_cells"]
+    assert all(c["output_language"] == "BM" for c in cells)
+    aim = next(c for c in cells if c["field"] == "aim")
+    assert aim["verified"] is True
+    assert aim["page"] == 2  # claimed page 1, corrected to 2
+
+
+def test_rerun_paper_uses_stored_pages(db, secrets, monkeypatch):
+    # rerun_paper reads pages via D's core.db.get_pages — mocked here per Rule 4.
+    monkeypatch.setattr(matrix, "get_pages", lambda _paper_id: dict(PAGES))
+    pdf = make_pdf([PAGES[1], PAGES[2]])
+    with patch.object(matrix, "chat_json", return_value=fake_extraction(None, 1)) as cj:
+        process_paper(pdf, "study.pdf", "EN")
+        cj.reset_mock()
+        matrix.rerun_paper("paper-1", "BM")
+    prompt = cj.call_args.args[0][0]["content"]
+    assert "Bahasa Melayu" in prompt
+    assert all(c["output_language"] == "BM" for c in db.tables["matrix_cells"])
