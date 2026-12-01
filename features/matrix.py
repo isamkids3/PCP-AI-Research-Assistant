@@ -35,6 +35,7 @@ FIELD_KEYWORDS = {
     "limitations": ["limitation", "future research", "further research", "limitasi", "cadangan"],
 }
 
+
 class ScannedPdfError(Exception):
     """Raised when an uploaded PDF has no text layer (scanned) and cannot be read."""
 

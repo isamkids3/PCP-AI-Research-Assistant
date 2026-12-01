@@ -106,7 +106,9 @@ class FakeSupabase:
             row
             for row in self.tables[self._table]
             if all(
-                row.get(c) in v[1] if isinstance(v, tuple) and v[:1] == ("__in__",) else row.get(c) == v
+                row.get(c) in v[1]
+                if isinstance(v, tuple) and v[:1] == ("__in__",)
+                else row.get(c) == v
                 for c, v in self._filters
             )
         ]
@@ -249,7 +251,7 @@ def test_excel_export_neutralises_formulas():
 
     import pandas as pd
 
-    data = export_excel(pd.DataFrame([{"Title": "=HYPERLINK(\"http://x\")", "Year": 2020}]))
+    data = export_excel(pd.DataFrame([{"Title": '=HYPERLINK("http://x")', "Year": 2020}]))
     ws = load_workbook(io.BytesIO(data)).active
     assert ws["A2"].value.startswith("'=")
     assert ws["B2"].value == 2020

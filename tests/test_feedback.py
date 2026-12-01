@@ -74,6 +74,14 @@ def env(monkeypatch):
         feedback, "upsert_rows", lambda table, rows, on_conflict=None: saved.extend(rows)
     )
     monkeypatch.setattr(feedback, "select_rows", lambda table, **kw: [dict(r) for r in saved])
+
+    def fake_update_rows(table, values, **filters):
+        matched = [r for r in saved if all(r.get(k) == v for k, v in filters.items())]
+        for row in matched:
+            row.update(values)
+        return matched
+
+    monkeypatch.setattr(feedback, "update_rows", fake_update_rows)
     monkeypatch.setattr(feedback.events, "log_event", lambda t, d: event_log.append((t, d)))
     return {"saved": saved, "events": event_log}
 
@@ -195,3 +203,24 @@ def test_schemas_shape():
     assert issubclass(FeedbackList, BaseModel)
     item = FeedbackItem(chapter="General", comment="c", action="a")
     assert item.chapter == "General"
+
+
+def test_undo_clears_done_at_and_never_inserts(env, monkeypatch):
+    env["saved"].append({"id": "item-1", "done": True, "done_at": "2026-01-01"})
+    feedback.set_done("item-1", False)
+    assert env["saved"] == [{"id": "item-1", "done": False, "done_at": None}]
+    feedback.set_done("deleted-item", True)  # stale checkbox: no new row appears
+    assert len(env["saved"]) == 1
+
+
+def test_prompt_states_the_output_language(env, monkeypatch):
+    seen = {}
+
+    def fake_chat_json(messages, schema):
+        seen["system"] = messages[0]["content"]
+        return FeedbackList(items=[])
+
+    monkeypatch.setattr(feedback, "chat_json", fake_chat_json)
+    monkeypatch.setattr(feedback.settings, "output_language", lambda: "Bahasa Melayu")
+    feedback.extract_feedback(TEXT)
+    assert "Bahasa Melayu" in seen["system"]

@@ -18,18 +18,40 @@ PRIVACY_NOTICE = "Web search sends your query (not your files) to Tavily."
 
 
 def _seed_papers() -> list[dict]:
-    """Uploaded papers with a DOI (or OpenAlex id) to use as seeds."""
+    """Library papers (uploaded or accepted suggestions) with a DOI or OpenAlex id."""
     try:
         papers = db.list_papers()
     except Exception:
         st.warning("Could not load the library — is the database configured?")
         return []
-    return [paper for paper in papers if paper.get("doi") or paper.get("openalex_id")]
+    return [
+        paper
+        for paper in papers
+        if paper.get("status") != "rejected" and (paper.get("doi") or paper.get("openalex_id"))
+    ]
 
 
-def _insert_suggestion(candidate: dict) -> None:
-    """Insert an accepted candidate into papers (source='suggested')."""
+def _already_in_library(candidate: dict) -> dict | None:
+    """The existing papers row with the candidate's DOI or OpenAlex id, if any."""
+    doi = (candidate.get("doi") or "").lower()
+    openalex_id = (candidate.get("openalex_id") or "").lower()
+    for paper in db.list_papers():
+        if doi and (paper.get("doi") or "").lower() == doi:
+            return paper
+        if openalex_id and (paper.get("openalex_id") or "").lower() == openalex_id:
+            return paper
+    return None
+
+
+def _save_decision(candidate: dict, status: str) -> None:
+    """Save an accepted ('accepted') or rejected ('rejected') candidate in papers
+    (source='suggested'). Rejected papers are remembered, so later snowball runs
+    skip them; a paper already in the library is never inserted twice."""
     try:
+        existing = _already_in_library(candidate)
+        if existing is not None:
+            st.info(f"Already in your library (status: {existing.get('status')}).")
+            return
         db.insert_paper(
             {
                 "title": candidate.get("title"),
@@ -39,14 +61,17 @@ def _insert_suggestion(candidate: dict) -> None:
                 "openalex_id": candidate.get("openalex_id"),
                 "language": "OTHER",
                 "source": "suggested",
-                "status": "accepted",
+                "status": status,
                 "suggestion_reason": candidate.get("reason"),
                 "filename": None,
             }
         )
-        st.success("Added to the library as a suggestion.")
-    except Exception as exc:
-        st.error(f"Could not save the suggestion: {exc}")
+        if status == "accepted":
+            st.success("Added to the library as a suggestion.")
+        else:
+            st.info("Rejected — it will be skipped in future runs.")
+    except Exception as exc:  # noqa: BLE001
+        st.error(f"Could not save your decision: {exc}")
 
 
 def _show_mermaid_diagram() -> None:
@@ -102,9 +127,9 @@ def _accept_reject_buttons(results: list[dict]) -> None:
         label = f"{title} ({candidate.get('year', '?')}) — {decision}"
         col1.write(label)
         if col2.button("Accept", key=f"accept-{candidate.get('openalex_id')}"):
-            _insert_suggestion(candidate)
+            _save_decision(candidate, "accepted")
         if col3.button("Reject", key=f"reject-{candidate.get('openalex_id')}"):
-            st.info(f"Rejected: {label}")
+            _save_decision(candidate, "rejected")
 
 
 def render() -> None:

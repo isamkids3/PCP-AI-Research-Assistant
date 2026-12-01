@@ -114,7 +114,7 @@ def _system_prompt(language: str) -> str:
     return (
         "You answer questions about the user's own research papers, using ONLY "
         "the numbered sources given. For every claim, cite the source id like "
-        "[S1] in the answer text, set source_id to that id (e.g. \"S1\"), and provide "
+        '[S1] in the answer text, set source_id to that id (e.g. "S1"), and provide '
         "a quote copied VERBATIM from that source (never paraphrased or translated). "
         "If the sources do not answer the question, set insufficient=true and leave "
         "claims empty. Never invent information. Write the answer text in "

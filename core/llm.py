@@ -157,7 +157,9 @@ def chat_json(messages: list[dict], schema: type[BaseModel], temperature: float 
     for attempt in range(LLM_RETRIES + 1):
         # Only the first attempt retries network errors; JSON-repair attempts make one
         # call each, so the worst case is 3 + 2 calls instead of 3 x 3.
-        reply = _completion(attempt_messages, temperature, retries=LLM_RETRIES if attempt == 0 else 0)
+        reply = _completion(
+            attempt_messages, temperature, retries=LLM_RETRIES if attempt == 0 else 0
+        )
         try:
             raw = extract_json(reply)
             result = schema.model_validate_json(raw)
