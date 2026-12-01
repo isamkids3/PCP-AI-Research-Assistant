@@ -1,0 +1,23 @@
+{
+  "status": "ok",
+  "message": {
+    "items": [
+      {
+        "DOI": "10.5555/journal.1111",
+        "title": ["Kajian motivasi pelajar sekolah menengah di Malaysia"],
+        "author": [{"given": "Ahmad Faizal", "family": "bin Rosli"}],
+        "issued": {"date-parts": [[2019]]},
+        "container-title": ["Jurnal Pendidikan Malaysia"],
+        "type": "journal-article"
+      },
+      {
+        "DOI": "10.5555/journal.2222",
+        "title": ["Motivation of secondary school students: a review"],
+        "author": [{"given": "Jane", "family": "Doe"}],
+        "issued": {"date-parts": [[2018, 7]]},
+        "container-title": ["Education Review"],
+        "type": "journal-article"
+      }
+    ]
+  }
+}
