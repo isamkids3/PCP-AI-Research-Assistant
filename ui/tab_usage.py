@@ -95,7 +95,7 @@ def render() -> None:
             columns=["event_type", "count"],
         ),
         hide_index=True,
-        use_container_width=True,
+        width="stretch",
     )
 
     # Web search budget
@@ -151,5 +151,5 @@ def render() -> None:
             ]
         ),
         hide_index=True,
-        use_container_width=True,
+        width="stretch",
     )

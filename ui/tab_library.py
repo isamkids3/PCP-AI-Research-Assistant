@@ -52,7 +52,7 @@ def _matrix_table(language: str) -> None:
     if year_filter != "All years":
         df = df[df["Year"] == year_filter]
 
-    st.dataframe(df.drop(columns=["Paper ID"]), use_container_width=True)
+    st.dataframe(df.drop(columns=["Paper ID"]), width="stretch")
 
     st.download_button(
         "Download Excel",
