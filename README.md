@@ -6,6 +6,9 @@ a friendly error; the app never invents data and marks anything unverified.
 
 ## What the app does
 
+All seven tabs below are implemented (each is hidden until its `flag_tab_<name>`
+is set to `true` in the `settings` table).
+
 | Tab | Feature |
 |---|---|
 | **Library & Matrix** | Upload PDFs; extract aim, method, sample, findings, limitations with page numbers and verified quotes; export to Excel |
@@ -36,7 +39,9 @@ Then fill in `.streamlit/secrets.toml` (never committed):
 - `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_MAX_INPUT_TOKENS` — the
   ILMU API (OpenAI-compatible endpoint)
 - `SUPABASE_URL`, `SUPABASE_KEY` — Project URL and anon key from
-  Supabase → Project Settings → API
+  Supabase → Project Settings → API. The anon key is safe for this app as
+  long as Row Level Security is left default (no public policies); use the
+  service-role key only if you deliberately disable RLS and accept the risk.
 - `TAVILY_API_KEY` — from app.tavily.com (free plan)
 - `WEB_SEARCH_DAILY_CAP` — max Tavily calls per day across the app
 - `APP_PASSWORD` — the app's password gate
@@ -63,7 +68,13 @@ Then fill in `.streamlit/secrets.toml` (never committed):
    then `select * from settings;`.
 
 Schema changes after Step 0 go in **new** numbered files
-(`sql/NN_d_<change>.sql`) — `00_schema.sql` is frozen.
+(`sql/NN_d_<change>.sql`) — `00_schema.sql` is frozen. No `sql/NN_*` change
+files exist yet, so `00_schema.sql` is still the whole schema.
+
+**Row Level Security:** `00_schema.sql` does not create RLS policies, so the
+anon key has full table access. That is acceptable for this single-user app
+(the password gate protects the UI), but do not expose the Supabase URL/key
+in any public client other than this app.
 
 ## Deploying to Streamlit Community Cloud
 
@@ -122,3 +133,22 @@ change). Working against an unfinished teammate contract? Mock it in tests
 - **BM25, not embeddings.** Ask-my-library uses `rank_bm25` keyword retrieval
   per the allowed-library list; the known limitation (keyword search works
   best when the question uses the papers' language) is shown in the UI.
+
+## Troubleshooting
+
+- **`DBError: SUPABASE_URL / SUPABASE_KEY missing from secrets.toml`** — copy
+  `.streamlit/secrets.example.toml` to `.streamlit/secrets.toml` and fill in
+  the two Supabase values (they are in the example file now). Every
+  DB-backed feature needs them.
+- **`DBError: SUPABASE_URL / SUPABASE_KEY missing` in tests** — DB access is
+  mocked in `tests/test_db.py`, `tests/test_feedback.py` and
+  `tests/test_ask.py`; if a test from another owner hits the real
+  `st.secrets`, it should patch `get_client` the same way (see
+  `tests/test_db.py` for the pattern).
+- **Editor shows "unrecognized import streamlit"** — point your IDE's Python
+  interpreter at `.venv/Scripts/python.exe` (VS Code: `Ctrl+Shift+P` →
+  *Python: Select Interpreter*). The code itself is fine; the IDE is just
+  looking at a different Python.
+- **Settings/flags not appearing** — flags live in the Supabase `settings`
+  table, not in code: add rows like `flag_tab_ask` = `true` there (or use the
+  Settings tab once visible).
