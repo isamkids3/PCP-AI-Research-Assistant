@@ -20,7 +20,7 @@ from core.cache import cache_get, cache_set
 if TYPE_CHECKING:
     from langchain_openai import ChatOpenAI
 
-LLM_TIMEOUT_S = 120
+LLM_TIMEOUT_S = 60
 LLM_RETRIES = 2  # retries after the first attempt
 JSON_INSTRUCTION = "Reply with ONLY valid JSON matching this schema. No markdown, no commentary."
 
@@ -63,10 +63,10 @@ def _backoff(attempt: int) -> None:
     time.sleep(2**attempt)
 
 
-def _completion(messages: list[dict], temperature: float) -> str:
-    """One chat completion with retries + exponential backoff. Raises LLMError."""
+def _completion(messages: list[dict], temperature: float, retries: int = LLM_RETRIES) -> str:
+    """One chat completion with `retries` retries + exponential backoff. Raises LLMError."""
     last_exc: Exception | None = None
-    for attempt in range(LLM_RETRIES + 1):
+    for attempt in range(retries + 1):
         try:
             response = _get_client().chat.completions.create(
                 model=_model(),
@@ -76,15 +76,15 @@ def _completion(messages: list[dict], temperature: float) -> str:
             return response.choices[0].message.content or ""
         except Exception as exc:  # noqa: BLE001 — never crash the app
             last_exc = exc
-            if attempt < LLM_RETRIES:
+            if attempt < retries:
                 _backoff(attempt)
-    raise LLMError(f"LLM call failed after {LLM_RETRIES + 1} attempts: {last_exc}")
+    raise LLMError(f"LLM call failed after {retries + 1} attempts: {last_exc}")
 
 
 def chat(messages: list[dict], temperature: float = 0.0) -> str:
     """Send a chat completion and return the reply text. Cached by
-    sha256(model + json.dumps(messages, sort_keys=True))."""
-    key = _cache_key(_model() + json.dumps(messages, sort_keys=True))
+    sha256(model + temperature + json.dumps(messages, sort_keys=True))."""
+    key = _cache_key(f"{_model()}|t={temperature}|" + json.dumps(messages, sort_keys=True))
     cached = cache_get(key)
     if cached is not None:
         return cached
@@ -142,7 +142,9 @@ def chat_json(messages: list[dict], schema: type[BaseModel], temperature: float 
             0, {"role": "system", "content": f"JSON schema:\n{schema_text}\n{JSON_INSTRUCTION}"}
         )
 
-    key = _cache_key(_model() + json.dumps(messages, sort_keys=True) + schema.__name__)
+    key = _cache_key(
+        f"{_model()}|t={temperature}|" + json.dumps(messages, sort_keys=True) + schema.__name__
+    )
     cached = cache_get(key)
     if cached is not None:
         try:
@@ -153,7 +155,9 @@ def chat_json(messages: list[dict], schema: type[BaseModel], temperature: float 
     attempt_messages = list(messages)
     last_error: str = ""
     for attempt in range(LLM_RETRIES + 1):
-        reply = _completion(attempt_messages, temperature)
+        # Only the first attempt retries network errors; JSON-repair attempts make one
+        # call each, so the worst case is 3 + 2 calls instead of 3 x 3.
+        reply = _completion(attempt_messages, temperature, retries=LLM_RETRIES if attempt == 0 else 0)
         try:
             raw = extract_json(reply)
             result = schema.model_validate_json(raw)

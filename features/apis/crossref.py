@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+from urllib.parse import quote
 
 import httpx
 import streamlit as st
@@ -56,12 +57,12 @@ def _request(path: str, params: dict | None = None) -> dict | None:
     url = f"{BASE_URL}{path}"
     key = _cache_key(url, params)
 
-    try:
-        cached = core_cache.cache_get(key)
-        if cached:
+    cached = core_cache.cache_get(key)  # never raises
+    if cached:
+        try:
             return json.loads(cached)
-    except Exception:
-        pass
+        except ValueError:
+            pass  # damaged cache entry: treat as a miss and refetch
 
     headers = {"User-Agent": _user_agent()}
     for attempt in range(MAX_RETRIES + 1):
@@ -71,10 +72,7 @@ def _request(path: str, params: dict | None = None) -> dict | None:
                 return None
             resp.raise_for_status()
             message = resp.json().get("message", {})
-            try:
-                core_cache.cache_set(key, json.dumps(message))
-            except Exception:
-                pass
+            core_cache.cache_set(key, json.dumps(message))  # never raises
             return message
         except Exception:
             if attempt < MAX_RETRIES:
@@ -93,7 +91,8 @@ def _request(path: str, params: dict | None = None) -> dict | None:
 
 def get_by_doi(doi: str) -> dict | None:
     """GET https://api.crossref.org/works/{doi}. None on 404 or error."""
-    return _request(f"/works/{doi}")
+    # DOIs may contain # ? ; and spaces: encode them so the path is not cut short.
+    return _request(f"/works/{quote(doi.strip(), safe='/')}")
 
 
 def search_bibliographic(query: str, rows: int = 3) -> list[dict]:
@@ -125,4 +124,5 @@ def to_simple(item: dict) -> dict:
         "year": year,
         "doi": item.get("DOI"),
         "authors": authors,
+        "url": item.get("URL"),
     }

@@ -13,7 +13,8 @@ def extract_pages(pdf_bytes: bytes) -> dict[int, str]:
     pages: dict[int, str] = {}
     with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
         for i, page in enumerate(doc, start=1):
-            pages[i] = page.get_text("text")
+            # Postgres text columns reject NUL characters, which some PDFs contain.
+            pages[i] = page.get_text("text").replace("\x00", "")
     return pages
 
 

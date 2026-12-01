@@ -18,6 +18,7 @@ LIGATURES = {
 
 VERIFY_THRESHOLD = 90
 MIN_QUOTE_WORDS = 5
+TITLE_SUBSET_SLACK = 15
 
 
 def normalise(text: str) -> str:
@@ -50,3 +51,30 @@ def verify_quote(quote: str, pages: dict[int, str], claimed_page: int) -> tuple[
         if page_no != claimed_page and found_on(page_no):
             return True, page_no  # quote verified, but on a different page
     return False, None
+
+
+def title_score(a: str | None, b: str | None) -> float:
+    """Similarity (0-100) of two titles after normalise().
+
+    token_set_ratio alone scores 100 whenever one title's words are a subset of the
+    other's ("Introduction" vs "Introduction to research methods" -> 100), so it is
+    capped at token_sort_ratio + TITLE_SUBSET_SLACK: token_sort penalises the missing
+    words (-> 57), while small differences such as a dropped article keep their score."""
+    from rapidfuzz.fuzz import token_set_ratio, token_sort_ratio
+
+    left, right = normalise(a or ""), normalise(b or "")
+    if not left or not right:
+        return 0.0
+    return float(
+        min(token_set_ratio(left, right), token_sort_ratio(left, right) + TITLE_SUBSET_SLACK)
+    )
+
+
+_EXCEL_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def excel_safe(value: object) -> object:
+    """Neutralise spreadsheet formula injection: prefix risky strings with an apostrophe."""
+    if isinstance(value, str) and value.startswith(_EXCEL_FORMULA_PREFIXES):
+        return "'" + value
+    return value

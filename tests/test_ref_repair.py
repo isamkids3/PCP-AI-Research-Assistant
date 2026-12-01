@@ -187,8 +187,8 @@ def test_wrong_year_becomes_mismatch():
 def test_possible_match_band():
     proposal = {
         "content": (
-            '{"status": "verified", "matched": {"title": "Effects of rainfall on the '
-            'yields of rice", "year": 2020, "doi": null, "url": "", "source": "crossref"}, '
+            '{"status": "verified", "matched": {"title": "Effects of drought on '
+            'rice yields", "year": 2020, "doi": null, "url": "", "source": "crossref"}, '
             '"evidence": "Close."}'
         )
     }
@@ -242,8 +242,7 @@ def test_no_json_final_message_returns_not_found():
 
 def test_web_search_tool_hard_cap():
     """Even a looping model can never make a 4th web search: the tool refuses."""
-    rra._run_state["web_searches"] = 0
-    rra._run_state["ref_title"] = REF.title or ""
+    rra._run_state_var.set({"web_searches": 0, "ref_title": REF.title or ""})
 
     from features import web_search as web_search_module
 
@@ -255,7 +254,7 @@ def test_web_search_tool_hard_cap():
             return "title | https://x | snippet"
 
     with patch.object(web_search_module, "web_search", RecordingTool()):
-        rra._run_state["web_searches"] = rra.MAX_WEB_SEARCHES_PER_REF
+        rra._run_state()["web_searches"] = rra.MAX_WEB_SEARCHES_PER_REF
         output = rra.web_search_bounded.invoke({"query": "one more"})
         assert output == "web search limit reached (3 per reference)"
         assert web_calls == []

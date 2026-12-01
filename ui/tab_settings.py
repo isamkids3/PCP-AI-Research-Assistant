@@ -81,7 +81,9 @@ def render() -> None:
     st.subheader("Feature flags")
     st.caption("Toggles save immediately. Tab flags show/hide tabs for every user.")
     for name in FLAGS:
-        current = settings.flag(name.removeprefix("flag_"), default=False)
+        # flag(name) reads the key "flag_<name>", so the write must use the same key —
+        # otherwise the toggle never matches the stored value and reruns forever.
+        current = settings.flag(name, default=False)
         new_value = st.toggle(name, value=current, key=f"toggle_{name}")
         if new_value != current:
-            _save(name, "true" if new_value else "false")
+            _save(f"flag_{name}", "true" if new_value else "false")

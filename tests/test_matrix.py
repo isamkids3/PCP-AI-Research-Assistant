@@ -8,7 +8,13 @@ import pytest
 from openpyxl import load_workbook
 
 from features import matrix
-from features.matrix import ScannedPdfError, export_excel, get_matrix, process_paper
+from features.matrix import (
+    DuplicatePaperError,
+    ScannedPdfError,
+    export_excel,
+    get_matrix,
+    process_paper,
+)
 from features.matrix_schemas import Cell, PaperExtraction
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures" / "a"
@@ -56,11 +62,12 @@ class FakeSupabase:
         self._update_values = None
         return self
 
-    def insert(self, row: dict) -> "FakeSupabase":
-        row = dict(row)
-        if self._table == "papers" and "id" not in row:
-            row["id"] = "paper-1"
-        self.tables[self._table].append(row)
+    def insert(self, row: dict | list[dict]) -> "FakeSupabase":
+        for item in row if isinstance(row, list) else [row]:
+            item = dict(item)
+            if self._table == "papers" and "id" not in item:
+                item["id"] = "paper-1"
+            self.tables[self._table].append(item)
         return self
 
     def update(self, values: dict) -> "FakeSupabase":
@@ -71,8 +78,20 @@ class FakeSupabase:
         self._update_values = "DELETE"
         return self
 
-    def upsert(self, rows: list[dict]) -> "FakeSupabase":
-        self.tables[self._table].extend(dict(r) for r in rows)
+    def upsert(self, rows: list[dict], on_conflict: str | None = None) -> "FakeSupabase":
+        keys = on_conflict.split(",") if on_conflict else None
+        for new in rows:
+            if keys:
+                self.tables[self._table] = [
+                    old
+                    for old in self.tables[self._table]
+                    if any(old.get(k) != new.get(k) for k in keys)
+                ]
+            self.tables[self._table].append(dict(new))
+        return self
+
+    def in_(self, column: str, values) -> "FakeSupabase":
+        self._filters.append((column, ("__in__", tuple(values))))
         return self
 
     def select(self, *_cols) -> "FakeSupabase":
@@ -86,7 +105,10 @@ class FakeSupabase:
         return [
             row
             for row in self.tables[self._table]
-            if all(row.get(c) == v for c, v in self._filters)
+            if all(
+                row.get(c) in v[1] if isinstance(v, tuple) and v[:1] == ("__in__",) else row.get(c) == v
+                for c, v in self._filters
+            )
         ]
 
     def execute(self):
@@ -109,6 +131,13 @@ def db(monkeypatch):
     fake = FakeSupabase()
     monkeypatch.setattr(
         matrix, "insert_paper", lambda row: fake.table("papers").insert(row) and "paper-1"
+    )
+    monkeypatch.setattr(
+        matrix,
+        "insert_pages",
+        lambda paper_id, pages: fake.table("pages").insert(
+            [{"paper_id": paper_id, "page_no": no, "text": text} for no, text in pages.items()]
+        ),
     )
     monkeypatch.setattr(matrix, "get_client", lambda: fake)
     monkeypatch.setattr("core.events.log_event", lambda *a, **k: None)
@@ -184,14 +213,46 @@ def test_keyword_fallback_when_over_budget(db, secrets, monkeypatch):
 
 
 def test_re_run_replaces_cells(db, secrets, monkeypatch):
+    monkeypatch.setattr(matrix, "get_pages", lambda _paper_id: {1: PAGES[1]})
     pdf = make_pdf([PAGES[1]])
     with patch.object(matrix, "chat_json", return_value=fake_extraction(None, 1)):
-        process_paper(pdf, "study.pdf", "EN")
-        process_paper(pdf, "study.pdf", "EN")
+        paper_id = process_paper(pdf, "study.pdf", "EN")
+        matrix.rerun_paper(paper_id, "BM")
     cells = db.tables["matrix_cells"]
-    # Old cells were deleted, not appended: still exactly one row per field.
+    # Old cells were replaced (upsert on paper_id+field), not appended.
     assert len(cells) == len(matrix.FIELDS)
     assert len({(c["paper_id"], c["field"]) for c in cells}) == len(matrix.FIELDS)
+    assert all(c["output_language"] == "BM" for c in cells)
+
+
+def test_same_pdf_twice_is_a_duplicate(db, secrets, monkeypatch):
+    pdf = make_pdf([PAGES[1]])
+    with patch.object(matrix, "chat_json", return_value=fake_extraction(None, 1)) as cj:
+        paper_id = process_paper(pdf, "study.pdf", "EN")
+        with pytest.raises(DuplicatePaperError) as err:
+            process_paper(pdf, "study.pdf", "EN")
+    assert err.value.paper_id == paper_id
+    assert cj.call_count == 1  # no second LLM call
+    assert len(db.tables["papers"]) == 1
+
+
+def test_failed_extraction_removes_the_paper(db, secrets, monkeypatch):
+    pdf = make_pdf([PAGES[1], PAGES[2]])
+    with patch.object(matrix, "chat_json", side_effect=RuntimeError("LLM down")):
+        with pytest.raises(RuntimeError):
+            process_paper(pdf, "study.pdf", "EN")
+    assert db.tables["papers"] == []  # rolled back, no orphan row
+
+
+def test_excel_export_neutralises_formulas():
+    import io
+
+    import pandas as pd
+
+    data = export_excel(pd.DataFrame([{"Title": "=HYPERLINK(\"http://x\")", "Year": 2020}]))
+    ws = load_workbook(io.BytesIO(data)).active
+    assert ws["A2"].value.startswith("'=")
+    assert ws["B2"].value == 2020
 
 
 def test_get_matrix_and_excel_export(db, secrets, monkeypatch):

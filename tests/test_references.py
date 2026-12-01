@@ -539,3 +539,79 @@ def test_run_check_persists_and_logs(_pipeline_mocks):
         )
     assert run_id
     assert table_rows  # run row + item rows were inserted
+
+
+# ---------------------------------------------------------------------------
+# Audit regressions
+# ---------------------------------------------------------------------------
+
+
+def test_split_authors_respects_word_boundaries():
+    from features.references import _split_authors
+
+    assert _split_authors("Holland") == ["Holland"]
+    assert _split_authors("Ferdinand & Lee") == ["Ferdinand", "Lee"]
+    assert _split_authors("Candy and Lee") == ["Candy", "Lee"]
+    assert _split_authors("Ahmad dan Lee") == ["Ahmad", "Lee"]
+
+
+def test_intext_with_page_locator_and_leading_words():
+    text = "As shown (Smith, 2020, p. 5) and (Tan, 2018, pp. 3-4). As Lee (2019) said."
+    assert surnames_years(find_intext_apa(text)) == {
+        ("smith", "2020"),
+        ("tan", "2018"),
+        ("lee", "2019"),
+    }
+
+
+def test_generic_title_is_not_verified():
+    ref = _ref("Smith", "2020")
+    ref.title = "Introduction"
+    verdict = classify(
+        ref, _simple_candidate("Introduction to research methods in education", 2020, None)
+    )
+    assert verdict["status"] == "not_found"
+
+
+def test_openalex_candidate_is_scored_and_labelled():
+    from features.apis import openalex
+
+    work = {
+        "id": "https://openalex.org/W9",
+        "title": "A Study",
+        "publication_year": 2020,
+        "doi": "https://doi.org/10.5/oa",
+    }
+    candidate = {**work, "_simple": openalex.to_simple(work), "_source": "openalex"}
+    verdict = classify(_ref("Smith", "2020"), candidate)
+    assert verdict["status"] == "verified"
+    assert verdict["matched"]["source"] == "openalex"
+    assert verdict["matched"]["doi"] == "10.5/oa"
+
+
+def test_repair_possible_match_band_does_not_crash():
+    from core.schemas import RepairResult
+    from features.references import _apply_repair_result
+
+    ref = _ref("Smith", "2020")
+    ref.title = "Teacher beliefs about inclusive education practice"
+    repair = RepairResult(
+        status="possible_match",
+        matched={"title": "Teacher attitudes about inclusive schooling practice", "year": 2020},
+    )
+    verdict = _apply_repair_result(ref, {"status": "not_found"}, repair)
+    assert verdict["status"] == "possible_match"
+    assert "(2020)" in verdict["issue"]
+
+
+def test_parse_references_count_mismatch_falls_back_to_raw():
+    from features.references import parse_all_references
+    from features.references_schemas import ParsedRefList
+
+    entries = ["Smith (2020). One. https://doi.org/10.1234/abc", "Lee (2019). Two."]
+    only_one = ParsedRefList(items=[ParsedRef(raw="x", title="One")])
+    with patch("core.llm.chat_json", return_value=only_one):
+        parsed = parse_all_references(entries)
+    assert [p.raw for p in parsed] == entries
+    assert all(p.title is None for p in parsed)  # raw-only, never misaligned
+    assert parsed[0].doi == "10.1234/abc"
