@@ -1,59 +1,124 @@
 # PhD Research Assistant
 
-Streamlit app for a PhD student: literature matrix, reference checker,
-supervisor feedback tracker, bilingual (EN/BM) output, citation snowballing,
-and "Ask my library" question answering. See `SPEC.md` for the full build spec.
+A Streamlit web app for one real user: a PhD student finishing her thesis.
+It is reliable first — every external call has a timeout, retries, caching and
+a friendly error; the app never invents data and marks anything unverified.
 
-## Stack
+## What the app does
 
-Python 3.11 · Streamlit · Supabase (Postgres) · ILMU (OpenAI-compatible) LLM ·
-LangGraph (reference-repair agent + snowballing) · Tavily web search.
+| Tab | Feature |
+|---|---|
+| **Library & Matrix** | Upload PDFs; extract aim, method, sample, findings, limitations with page numbers and verified quotes; export to Excel |
+| **Reference Checker** | Check a .docx chapter against Crossref/OpenAlex; an agent repairs doubtful references; APA7 in-text ↔ list cross-check |
+| **Feedback** | Paste supervisor comments → chapter-grouped checklist with progress bars |
+| **Discover** | Citation chasing (snowballing) via OpenAlex, screened against her inclusion criteria |
+| **Ask** | Question answering over her uploaded papers with page citations and verified quotes |
+| **Settings** | Output language (EN/BM), citation style, inclusion criteria, chapters, feature flags |
+| **Usage** | Evidence of real use: event counts, events per day, web-search budget |
 
-## Local setup
+Every user action is logged to an `events` table in Supabase. AI-written text
+is produced in English or Bahasa Melayu per the language setting; **quotes are
+always verbatim in the source's original language** so verification works.
+
+## Setup
+
+Requires Python 3.11.
 
 ```bash
 py -3.11 -m venv .venv
-.venv/Scripts/pip install -r requirements.txt   # Windows
+.venv/Scripts/python -m pip install -r requirements.txt   # Windows
+# macOS/Linux: .venv/bin/python -m pip install -r requirements.txt
 cp .streamlit/secrets.example.toml .streamlit/secrets.toml
-# then fill in the real values in .streamlit/secrets.toml
-.venv/Scripts/pytest
-.venv/Scripts/ruff check .
-.venv/Scripts/streamlit run app.py
 ```
 
-## Supabase setup (Person D)
+Then fill in `.streamlit/secrets.toml` (never committed):
+
+- `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_MAX_INPUT_TOKENS` — the
+  ILMU API (OpenAI-compatible endpoint)
+- `SUPABASE_URL`, `SUPABASE_KEY` — Project URL and anon key from
+  Supabase → Project Settings → API
+- `TAVILY_API_KEY` — from app.tavily.com (free plan)
+- `WEB_SEARCH_DAILY_CAP` — max Tavily calls per day across the app
+- `APP_PASSWORD` — the app's password gate
+- `CITATION_STYLE`, `INCLUSION_CRITERIA`, `THESIS_CHAPTERS`, `CONTACT_EMAIL`
+  (also editable in-app via the Settings tab)
+
+## Running locally
+
+```bash
+.venv/Scripts/streamlit run app.py
+.venv/Scripts/pytest          # tests — no network calls
+.venv/Scripts/ruff check .    # lint (line length 100)
+```
+
+## Database setup (Supabase)
 
 1. Create a project at https://supabase.com (free plan is enough).
-2. In the SQL Editor, paste and run **all** of `sql/00_schema.sql`.
-   This creates every table: `settings`, `papers`, `pages`, `matrix_cells`,
-   `ref_check_runs`, `ref_check_items`, `feedback_items`, `snowball_runs`,
-   `snowball_candidates`, `qa_log`, `events`, `cache`.
-3. Get the connection values: Project Settings → API:
-   - **Project URL** → `SUPABASE_URL` in `.streamlit/secrets.toml`
-   - **anon public key** → `SUPABASE_KEY`
-4. Add both keys to `.streamlit/secrets.toml` (local) and to the Streamlit
-   Cloud app secrets (deployed). Never commit them.
-5. Smoke test in the SQL Editor:
-   ```sql
-   insert into settings (key, value) values ('language', 'EN') on conflict do nothing;
-   select * from settings;
-   ```
+2. In the SQL Editor, paste and run **all** of `sql/00_schema.sql`. It creates
+   every table: `settings`, `papers`, `pages`, `matrix_cells`, `ref_check_runs`,
+   `ref_check_items`, `feedback_items`, `snowball_runs`, `snowball_candidates`,
+   `qa_log`, `events`, `cache`.
+3. Put `SUPABASE_URL` and `SUPABASE_KEY` (anon key) in secrets.
+4. Smoke test: `insert into settings (key, value) values ('language', 'EN');`
+   then `select * from settings;`.
 
-Later schema changes go in new numbered files `sql/NN_d_<change>.sql` —
-never edit `00_schema.sql`.
+Schema changes after Step 0 go in **new** numbered files
+(`sql/NN_d_<change>.sql`) — `00_schema.sql` is frozen.
 
-## Deploy (Streamlit Community Cloud)
+## Deploying to Streamlit Community Cloud
 
-1. Push `main` to GitHub, then on https://share.streamlit.io deploy the repo
-   with branch `main`, main file `app.py`, Python 3.11.
-2. In the app's Settings → Secrets, paste the full secrets TOML
-   (LLM keys, `SUPABASE_URL`, `SUPABASE_KEY`, `TAVILY_API_KEY`, `APP_PASSWORD`).
-3. Every deploy from `main` is automatic after that.
+1. Push `main` to GitHub.
+2. On https://share.streamlit.io, deploy the repo: branch `main`, main file
+   `app.py`, Python 3.11.
+3. In the app's Settings → Secrets, paste the full secrets TOML.
+4. Deploys are automatic on every push to `main`.
+
+## Team ownership and git workflow (SPEC Section 3b, summarised)
+
+Four people build in parallel without merge conflicts by following three
+rules:
+
+1. **Only edit files you own** (bracketed owners in SPEC Section 3).
+2. **Never edit a FROZEN file** (`app.py`, `requirements.txt`, `pyproject.toml`,
+   `.gitignore`, `secrets.example.toml`, `sql/00_schema.sql`, `core/schemas.py`).
+   Needed changes go through Person A in a tiny PR to `main`.
+3. **Never change a function signature someone else calls** — the contracts in
+   SPEC Section 3b. Add a new function instead.
+
+Git workflow per person: branch `feat/<letter>-<feature>` from `main`; commit
+small and often (`git add <only your files>`); every ~2 hours
+`git fetch origin && git merge origin/main`; run `ruff format` on **your files
+only**, then `ruff check . && pytest` before pushing. Open a PR into `main`;
+Person D squash-merges once tests pass. `main` is protected — no direct
+pushes except Person A's frozen-file fixes. Unfinished tabs stay hidden via
+`flag_tab_<name>` = `false` in the `settings` table (a data change, not a code
+change). Working against an unfinished teammate contract? Mock it in tests
+(`unittest.mock.patch`) and keep going — never implement someone else's stub.
 
 ## Design choices
 
-- **Tavily SDK wrapped ourselves** (`features/web_search.py`) instead of using
-  the ready-made LangChain Tavily tool, so caching, the daily call cap
-  (`WEB_SEARCH_DAILY_CAP`) and event logging are under our control.
-- DB/cache/event/settings helpers fail soft: a Supabase outage degrades
-  features (cache misses, defaults) instead of crashing the app.
+- **LangGraph only for the two agentic parts.** The reference-repair agent and
+  the snowballing graph genuinely benefit from tool-calling loops and a state
+  graph. Everything else (matrix extraction, feedback extraction, Ask) is a
+  plain single-call pipeline through `core/llm.py` — fewer moving parts, fewer
+  failure modes, easier to test.
+- **Our own Tavily wrapper** (`features/web_search.py`) instead of the
+  ready-made LangChain tool, so we control caching (repeat queries cost
+  nothing), the daily call cap (`WEB_SEARCH_DAILY_CAP`, enforced from the
+  `events` table) and logging — the query is logged, never the results. Only
+  short queries go to Tavily: never thesis text, unpublished findings or
+  uploaded PDF content. The UI always shows: "Web search sends your query
+  (not your files) to Tavily."
+- **"The agent proposes; code decides."** In reference repair, the agent's
+  suggested match is re-checked in plain code: the fuzzy title score
+  (`rapidfuzz.token_set_ratio ≥ 90`) and the same thresholds as the pipeline
+  decide the final status. If the code check disagrees with the agent, the
+  code's verdict wins. Web results can never produce `verified` — at best
+  `found_online`. This keeps an over-eager LLM from fabricating a clean bill
+  of health.
+- **Fail soft everywhere.** Cache misses return `None`, event logging prints
+  to stderr, settings fall back to defaults — a Supabase outage degrades
+  features instead of crashing the app. Every tab is wrapped in try/except.
+- **BM25, not embeddings.** Ask-my-library uses `rank_bm25` keyword retrieval
+  per the allowed-library list; the known limitation (keyword search works
+  best when the question uses the papers' language) is shown in the UI.
