@@ -1,0 +1,19 @@
+# Secrets — never commit
+.streamlit/secrets.toml
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+
+# Environment / editor
+.env
+.idea/
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db

@@ -1,0 +1,20 @@
+# Runtime libraries (Section 2 allow-list), pinned to versions verified to resolve
+# together on Python 3.11. Person A owns this file (FROZEN).
+streamlit==1.67.0
+supabase==2.34.1
+openai==3.61.0
+langgraph==1.2.24
+langchain-core==1.8.5
+langchain-openai==1.8.5
+tavily-python==0.8.5
+httpx==0.28.1
+pydantic==2.14.4
+pymupdf==1.28.2
+python-docx==1.2.0
+rapidfuzz==3.14.6
+rank_bm25==0.2.2
+pandas==3.1.2
+openpyxl==3.1.5
+pytest==9.2.0
+# Dev tooling (not a runtime dependency of the app)
+ruff==0.17.6
