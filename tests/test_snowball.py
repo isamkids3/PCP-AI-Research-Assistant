@@ -157,3 +157,18 @@ def test_decisions_logged(mocked_neighbours):
         snowball.run_snowball([SEED], max_depth=1, max_candidates=30)
     calls = [c.args for c in logged.call_args_list]
     assert any(c[0] == "snowball_run" and c[1].get("include") == 3 for c in calls)
+
+
+def test_every_result_keeps_its_decision_across_seeds(mocked_neighbours):
+    """Two seeds = two batches; earlier batches must not lose decision/reason."""
+    seeds = [dict(SEED, openalex_id=f"W{i}", doi=f"10.1/s{i}") for i in range(2)]
+    result = snowball.run_snowball(seeds, max_depth=1, max_candidates=30)
+    assert len(result["results"]) == 6
+    assert all(r.get("decision") == "include" and r.get("reason") for r in result["results"])
+
+
+def test_library_read_once_per_run(mocked_neighbours):
+    seeds = [dict(SEED, openalex_id=f"W{i}", doi=f"10.1/s{i}") for i in range(3)]
+    with patch.object(snowball, "_library_keys", return_value=set()) as keys:
+        snowball.run_snowball(seeds, max_depth=1, max_candidates=30)
+    assert keys.call_count == 1

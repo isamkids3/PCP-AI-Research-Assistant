@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from supabase import Client
 
 PAGE_BATCH_SIZE = 50
+SELECT_PAGE_SIZE = 1000  # Supabase's default max rows per response
 
 
 class DBError(RuntimeError):
@@ -98,8 +99,87 @@ def upsert_rows(table: str, rows: list[dict], on_conflict: str | None = None) ->
 
 
 def select_rows(table: str, columns: str = "*", **filters: Any) -> list[dict]:
-    """Select rows from `table`; each **filters kwarg is an equality condition."""
+    """Select rows from `table`; each **filters kwarg is an equality condition.
+
+    Note: PostgREST caps one response (1000 rows on Supabase by default) — use
+    select_all() when the table can grow past that."""
     query = get_client().table(table).select(columns)
     for column, value in filters.items():
         query = query.eq(column, value)
     return _run(query, f"select rows from {table}")
+
+
+def select_all(
+    table: str,
+    columns: str = "*",
+    *,
+    order_by: str = "id",
+    since: tuple[str, str] | None = None,
+    page_size: int = SELECT_PAGE_SIZE,
+    **filters: Any,
+) -> list[dict]:
+    """Select every matching row, paging past the per-response row cap.
+
+    `since` = (column, iso_timestamp) adds a `column >= timestamp` filter."""
+    client = get_client()
+    rows: list[dict] = []
+    start = 0
+    while True:
+        query = client.table(table).select(columns)
+        for column, value in filters.items():
+            query = query.eq(column, value)
+        if since is not None:
+            query = query.gte(since[0], since[1])
+        query = query.order(order_by).range(start, start + page_size - 1)
+        batch = _run(query, f"select rows from {table}")
+        rows.extend(batch)
+        if len(batch) < page_size:
+            return rows
+        start += page_size
+
+
+def count_rows(table: str, since: tuple[str, str] | None = None, **filters: Any) -> int:
+    """Exact row count computed by the database (no row cap)."""
+    query = get_client().table(table).select("id", count="exact").limit(1)
+    for column, value in filters.items():
+        query = query.eq(column, value)
+    if since is not None:
+        query = query.gte(since[0], since[1])
+    try:
+        return int(query.execute().count or 0)
+    except Exception as exc:  # noqa: BLE001
+        raise DBError(f"Could not count rows in {table}: {exc}") from exc
+
+
+def update_rows(table: str, values: dict, **filters: Any) -> list[dict]:
+    """UPDATE `table` SET values WHERE each **filters equality holds (never inserts)."""
+    if not filters:
+        raise DBError("update_rows needs at least one filter.")
+    query = get_client().table(table).update(values)
+    for column, value in filters.items():
+        query = query.eq(column, value)
+    return _run(query, f"update rows in {table}")
+
+
+def get_pages_for(paper_ids: list[str]) -> dict[str, dict[int, str]]:
+    """{paper_id: {page_no: text}} for several papers in paged queries (no N+1)."""
+    result: dict[str, dict[int, str]] = {pid: {} for pid in paper_ids}
+    if not paper_ids:
+        return result
+    client = get_client()
+    start = 0
+    while True:
+        query = (
+            client.table("pages")
+            .select("paper_id, page_no, text")
+            .in_("paper_id", list(paper_ids))
+            .order("paper_id")
+            .order("page_no")
+            .range(start, start + SELECT_PAGE_SIZE - 1)
+        )
+        batch = _run(query, "read pages")
+        for row in batch:
+            result.setdefault(str(row["paper_id"]), {})[row["page_no"]] = row["text"] or ""
+        if len(batch) < SELECT_PAGE_SIZE:
+            return result
+        start += SELECT_PAGE_SIZE

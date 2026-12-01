@@ -14,8 +14,8 @@ from dataclasses import dataclass
 import streamlit as st
 from rank_bm25 import BM25Okapi
 
-from core import events
-from core.db import get_client, get_pages, list_papers
+from core import events, settings
+from core.db import get_client, get_pages_for, list_papers
 from core.llm import chat_json
 from core.text_utils import normalise, verify_quote
 from features.ask_schemas import Answer
@@ -66,16 +66,24 @@ def _tokenise(text: str) -> list[str]:
     return normalise(text).split()
 
 
+def _library_signature(papers: list[dict]) -> tuple:
+    """Cache key for the index: changes whenever a paper is added, removed or renamed."""
+    return tuple(sorted((str(p["id"]), p.get("title") or "", p.get("year")) for p in papers))
+
+
 @st.cache_resource(show_spinner=False)
-def build_index(_paper_count: int) -> tuple[list[Chunk], BM25Okapi]:
+def build_index(_signature: tuple) -> tuple[list[Chunk], BM25Okapi]:
     """BM25 index over all chunks of active papers.
 
-    Cached with st.cache_resource; keyed on the paper count so it is rebuilt
-    when papers change. _paper_count is only the cache key.
+    Cached with st.cache_resource and keyed on the library signature (ids, titles,
+    years), so it is rebuilt when papers change — not just when their count does.
+    Pages for all papers come from one paged query (no per-paper round trip).
     """
     chunks: list[Chunk] = []
-    for paper in list_papers(status="active"):
-        pages = get_pages(paper["id"])
+    papers = list_papers(status="active")
+    pages_by_paper = get_pages_for([str(p["id"]) for p in papers])
+    for paper in papers:
+        pages = pages_by_paper.get(str(paper["id"]), {})
         for page_no, text in chunk_pages(pages):
             chunks.append(
                 Chunk(
@@ -94,7 +102,7 @@ def build_index(_paper_count: int) -> tuple[list[Chunk], BM25Okapi]:
 
 def retrieve(question: str, top_k: int = TOP_K) -> list[Chunk]:
     """Return the top_k chunks matching the question (empty list if no papers)."""
-    chunks, bm25 = build_index(len(list_papers(status="active")))
+    chunks, bm25 = build_index(_library_signature(list_papers(status="active")))
     if not chunks:
         return []
     scores = bm25.get_scores(_tokenise(question))
@@ -102,15 +110,15 @@ def retrieve(question: str, top_k: int = TOP_K) -> list[Chunk]:
     return [chunks[i] for i in ranked]
 
 
-def _system_prompt() -> str:
+def _system_prompt(language: str) -> str:
     return (
         "You answer questions about the user's own research papers, using ONLY "
         "the numbered sources given. For every claim, cite the source id like "
-        "[S1] in the answer text, and provide a quote copied VERBATIM from that "
-        "source (never paraphrased or translated). If the sources do not answer "
-        "the question, set insufficient=true and leave claims empty. Never "
-        "invent information. Write the answer in the output language set by the "
-        "user."
+        '[S1] in the answer text, set source_id to that id (e.g. "S1"), and provide '
+        "a quote copied VERBATIM from that source (never paraphrased or translated). "
+        "If the sources do not answer the question, set insufficient=true and leave "
+        "claims empty. Never invent information. Write the answer text in "
+        f"{language}; quotes stay in the source's original language."
     )
 
 
@@ -140,14 +148,31 @@ def replace_citations(answer_text: str, sources: list[Chunk]) -> str:
     return _CITATION_RE.sub(_sub, answer_text)
 
 
+_SOURCE_ID_RE = re.compile(r"^\[?\s*S(\d+)\s*\]?$", re.IGNORECASE)
+
+
+def _source_index(source_id: str) -> int | None:
+    """0-based index for a source id like 'S3', '[S3]' or 's3'; None if unparseable."""
+    match = _SOURCE_ID_RE.match((source_id or "").strip())
+    if not match:
+        return None
+    idx = int(match.group(1)) - 1
+    return idx if idx >= 0 else None
+
+
 def _verify_claims(answer: Answer, sources: list[Chunk]) -> list[dict]:
-    """Verify each claim's quote against its source page."""
+    """Verify each claim's quote against the source it cites.
+
+    Each result carries `source_index` (0-based, or None when the claim cites a
+    source that does not exist), so callers pair claims with the RIGHT source."""
     checked: list[dict] = []
     for claim in answer.claims:
-        idx = int(claim.source_id.removeprefix("S")) - 1 if claim.source_id.startswith("S") else -1
-        source = sources[idx] if 0 <= idx < len(sources) else None
+        idx = _source_index(claim.source_id)
+        source = sources[idx] if idx is not None and idx < len(sources) else None
         if source is None:
-            checked.append({**claim.model_dump(), "verified": False, "page": None})
+            checked.append(
+                {**claim.model_dump(), "verified": False, "page": None, "source_index": None}
+            )
             continue
         verified, actual = verify_quote(claim.quote, {source.page_no: source.text}, source.page_no)
         checked.append(
@@ -155,6 +180,7 @@ def _verify_claims(answer: Answer, sources: list[Chunk]) -> list[dict]:
                 **claim.model_dump(),
                 "verified": verified,
                 "page": actual if actual is not None else source.page_no,
+                "source_index": idx,
             }
         )
     return checked
@@ -179,7 +205,7 @@ def answer_question(question: str) -> dict:
 
     answer = chat_json(
         [
-            {"role": "system", "content": _system_prompt()},
+            {"role": "system", "content": _system_prompt(settings.output_language())},
             {
                 "role": "user",
                 "content": f"Question: {question}\n\nSources:\n{_sources_block(sources)}",
@@ -201,17 +227,20 @@ def answer_question(question: str) -> dict:
     result = {
         "answer": display,
         "insufficient": False,
+        # One entry per claim, shown under the source that claim actually cites
+        # (claims citing a non-existent source are dropped: nothing to show them under).
         "sources": [
             {
-                "label": f"[S{i}]",
-                "title": source.title,
-                "year": source.year,
+                "label": f"[S{item['source_index'] + 1}]",
+                "title": sources[item["source_index"]].title,
+                "year": sources[item["source_index"]].year,
                 "page": item["page"],
-                "text": source.text,
+                "text": sources[item["source_index"]].text,
                 "quote": item["quote"],
                 "verified": item["verified"],
             }
-            for i, (source, item) in enumerate(zip(sources, checked), start=1)
+            for item in checked
+            if item["source_index"] is not None
         ],
         "question": question,
     }
@@ -233,7 +262,10 @@ def _save_qa(result: dict) -> None:
             {
                 "question": result["question"],
                 "answer": result["answer"],
-                "citations": json.dumps(result["sources"], ensure_ascii=False, default=str),
+                # jsonb column: store the list itself, not a JSON string of it.
+                "citations": json.loads(
+                    json.dumps(result["sources"], ensure_ascii=False, default=str)
+                ),
             }
         ).execute()
     except Exception as exc:  # noqa: BLE001 — saving must not break the answer

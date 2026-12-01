@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
+from urllib.parse import quote
 
 import httpx
 
@@ -44,27 +46,21 @@ def _api_key() -> str | None:
 
 
 def _cache_get(key: str) -> str | None:
-    """Cache lookup through core.cache (Person D's; may still be a stub)."""
+    """Cache lookup through core.cache (never raises)."""
     from core import cache
 
-    try:
-        return cache.cache_get(key)
-    except NotImplementedError:
-        return None
+    return cache.cache_get(key)
 
 
 def _cache_set(key: str, value: str) -> None:
-    """Cache write through core.cache (Person D's; may still be a stub)."""
+    """Cache write through core.cache (never raises)."""
     from core import cache
 
-    try:
-        cache.cache_set(key, value)
-    except NotImplementedError:
-        pass
+    cache.cache_set(key, value)
 
 
 def _log_event(event_type: str, detail: dict) -> None:
-    """Log through core.events (Person D's; may still be a stub). Never raise."""
+    """Log through core.events. Never raise."""
     from core import events
 
     try:
@@ -79,9 +75,16 @@ def _cache_key(method: str, url: str, params: dict) -> str:
     return hashlib.sha256(f"{method} {url} {query}".encode()).hexdigest()
 
 
+_shared_client: httpx.Client | None = None
+
+
 def _get_client() -> httpx.Client:
-    """One shared httpx client (owned by this module; tests monkeypatch this)."""
-    return httpx.Client(timeout=_TIMEOUT)
+    """One shared httpx client, reused across calls so connections (and TLS
+    handshakes) are pooled. httpx.Client is thread-safe. Tests monkeypatch this."""
+    global _shared_client
+    if _shared_client is None or _shared_client.is_closed:
+        _shared_client = httpx.Client(timeout=_TIMEOUT)
+    return _shared_client
 
 
 def _sleep() -> None:
@@ -105,14 +108,18 @@ def _request(path: str, params: dict | None = None) -> dict | None:
     key = _cache_key("GET", BASE_URL + path, params)
     cached = _cache_get(key)
     if cached is not None:
-        return json.loads(cached)
+        try:
+            data = json.loads(cached)
+            if isinstance(data, dict):
+                return data
+        except ValueError:
+            pass  # damaged cache entry: treat as a miss and refetch
 
     last_error = "unknown"
     for attempt in range(_RETRIES + 1):
         try:
             _sleep()
-            with _get_client() as client:
-                response = client.get(BASE_URL + path, params=params)
+            response = _get_client().get(BASE_URL + path, params=params)
             if response.status_code == 404:
                 return None
             response.raise_for_status()
@@ -121,7 +128,7 @@ def _request(path: str, params: dict | None = None) -> dict | None:
                 _cache_set(key, json.dumps(data))
                 return data
             last_error = "non-dict JSON response"
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, ValueError) as exc:  # ValueError: non-JSON body
             last_error = f"{type(exc).__name__}: {exc}"
         if attempt < _RETRIES:
             time.sleep(0.5 * (2**attempt))
@@ -132,12 +139,13 @@ def _request(path: str, params: dict | None = None) -> dict | None:
 def get_work(doi_or_id: str) -> dict | None:
     """GET https://api.openalex.org/works/doi:{doi} (or /works/{openalex_id})."""
     identifier = doi_or_id.strip()
-    if identifier.lower().startswith("10."):  # a DOI
-        path = f"/works/doi:{identifier}"
-    elif identifier.lower().startswith("w"):  # an OpenAlex id like W123
-        path = f"/works/{identifier.lower()}"
-    else:
-        path = f"/works/doi:{identifier}"
+    if identifier.lower().startswith("https://openalex.org/"):
+        identifier = identifier.rsplit("/", 1)[-1]
+    if re.fullmatch(r"[wW]\d+", identifier):  # an OpenAlex id like W123
+        path = f"/works/{identifier.upper()}"
+    else:  # a DOI (bare or as a doi.org URL); encode characters like # ? ; in the path
+        doi = re.sub(r"^https?://(dx\.)?doi\.org/", "", identifier, flags=re.IGNORECASE)
+        path = f"/works/doi:{quote(doi, safe='/')}"
     data = _request(path)
     if not data or "id" not in data:
         return None
@@ -192,6 +200,26 @@ def get_citing_works(openalex_id: str, limit: int = 25) -> list[dict]:
         },
     )
     return list(data.get("results", [])) if data else []
+
+
+def to_simple(work: dict) -> dict:
+    """Flatten an OpenAlex work into {title, year, doi, authors, url} — the same
+    shape as crossref.to_simple, so the reference checker can score either."""
+    doi = work.get("doi") or None
+    if doi:
+        doi = re.sub(r"^https?://(dx\.)?doi\.org/", "", doi, flags=re.IGNORECASE)
+    authors = [
+        (authorship.get("author") or {}).get("display_name") or ""
+        for authorship in work.get("authorships") or []
+        if isinstance(authorship, dict)
+    ]
+    return {
+        "title": work.get("title") or work.get("display_name"),
+        "year": work.get("publication_year"),
+        "doi": doi,
+        "authors": [a for a in authors if a],
+        "url": work.get("doi") or work.get("id"),
+    }
 
 
 def rebuild_abstract(inverted_index: dict | None) -> str | None:

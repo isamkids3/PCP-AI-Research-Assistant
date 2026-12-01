@@ -2,31 +2,21 @@
 
 import streamlit as st
 
-from core.settings import get_setting
+from core.settings import output_language_code
 from features.matrix import (
+    FIELDS,
+    DuplicatePaperError,
     ScannedPdfError,
     export_excel,
-    get_matrix,
-    get_quotes,
+    get_matrix_with_cells,
     get_suggested,
     process_paper,
     rerun_paper,
 )
 
-FIELDS = ["aim", "method", "sample", "findings", "limitations"]
 
-
-def _output_language() -> str:
-    """Global output language (Feature 4): settings table first, sidebar as fallback."""
-    stored = get_setting("language")
-    if stored in ("EN", "BM"):
-        return stored
-    return st.session_state.get("sidebar_language", "EN")
-
-
-def _upload_section() -> None:
+def _upload_section(language: str) -> None:
     files = st.file_uploader("Upload one or more PDFs", type=["pdf"], accept_multiple_files=True)
-    language = _output_language()
     if not files:
         return
     if st.button("Extract matrix"):
@@ -37,6 +27,11 @@ def _upload_section() -> None:
             try:
                 with st.spinner(f"Extracting {file.name}"):
                     process_paper(file.getvalue(), file.name, language)
+            except DuplicatePaperError:
+                st.info(
+                    f"{file.name} is already in your library — use “Re-run” below to "
+                    "extract it again."
+                )
             except ScannedPdfError as exc:
                 st.warning(str(exc))
             except Exception as exc:  # noqa: BLE001 — never crash the whole tab
@@ -46,8 +41,8 @@ def _upload_section() -> None:
                 progress.progress((i + 1) / len(files))
 
 
-def _matrix_table() -> None:
-    df = get_matrix()
+def _matrix_table(language: str) -> None:
+    df, cells_by_paper = get_matrix_with_cells()
     if df.empty:
         st.info("No papers extracted yet. Upload PDFs above.")
         return
@@ -66,15 +61,15 @@ def _matrix_table() -> None:
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
 
-    _quotes_expanders(df)
+    _quotes_expanders(df, cells_by_paper, language)
 
 
-def _quotes_expanders(df) -> None:
+def _quotes_expanders(df, cells_by_paper: dict[str, dict[str, dict]], language: str) -> None:
+    """Quote expanders built from the cells get_matrix already loaded (no query per paper)."""
     st.subheader("Quotes")
-    other_language = "BM" if _output_language() == "EN" else "EN"
-    for paper_id in df["Paper ID"]:
-        quotes = get_quotes(paper_id)
-        title = df.loc[df["Paper ID"] == paper_id, "Title"].iloc[0]
+    other_language = "BM" if language == "EN" else "EN"
+    for paper_id, title in zip(df["Paper ID"], df["Title"]):
+        quotes = cells_by_paper.get(paper_id, {})
         with st.expander(f"Quotes — {title}"):
             for field in FIELDS:
                 cell = quotes.get(field)
@@ -106,6 +101,8 @@ def _suggested_section() -> None:
 
 def render() -> None:
     st.title("Library & Matrix")
-    _upload_section()
-    _matrix_table()
+    # Feature 4: one global output language, set in the sidebar / Settings tab.
+    language = output_language_code()
+    _upload_section(language)
+    _matrix_table(language)
     _suggested_section()

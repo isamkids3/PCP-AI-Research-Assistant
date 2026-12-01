@@ -9,10 +9,11 @@ import time
 import pandas as pd
 import streamlit as st
 
-from core.db import get_client, get_pages, insert_paper
+from core.db import get_client, get_pages, insert_pages, insert_paper
 from core.llm import chat_json, estimate_tokens
 from core.pdf import extract_pages, is_probably_scanned, with_page_markers
-from core.text_utils import verify_quote
+from core.settings import LANGUAGE_LABEL
+from core.text_utils import excel_safe, verify_quote
 from features.matrix_schemas import PaperExtraction
 
 FIELDS = ["aim", "method", "sample", "findings", "limitations"]
@@ -34,11 +35,17 @@ FIELD_KEYWORDS = {
     "limitations": ["limitation", "future research", "further research", "limitasi", "cadangan"],
 }
 
-LANGUAGE_LABEL = {"EN": "English", "BM": "Bahasa Melayu"}
-
 
 class ScannedPdfError(Exception):
     """Raised when an uploaded PDF has no text layer (scanned) and cannot be read."""
+
+
+class DuplicatePaperError(Exception):
+    """Raised when the same PDF (same filename and first page) is already in the library."""
+
+    def __init__(self, paper_id: str):
+        super().__init__("This PDF is already in your library.")
+        self.paper_id = paper_id
 
 
 def _system_prompt(output_language: str) -> str:
@@ -110,14 +117,19 @@ def process_paper(pdf_bytes: bytes, filename: str, output_language: str) -> str:
     """Full Section 5 pipeline for one PDF. Returns the paper id.
 
     Raises ScannedPdfError for PDFs without a text layer (the UI shows a friendly
-    warning). Re-running a paper replaces its cells."""
-    global _start_time
-    _start_time = time.time()
+    warning) and DuplicatePaperError if the same PDF was uploaded before (use
+    rerun_paper to re-extract it). If any step after the paper insert fails, the
+    paper row is deleted again (its pages cascade), so no empty rows are left."""
+    started = time.time()
 
     # 1. Extract pages; scanned PDFs are skipped (no OCR).
     pages = extract_pages(pdf_bytes)
     if is_probably_scanned(pages):
         raise ScannedPdfError("This PDF looks scanned (no text layer), so it can't be read yet.")
+
+    existing = _find_duplicate(filename, pages)
+    if existing is not None:
+        raise DuplicatePaperError(existing)
 
     # 2. Save the paper and its pages to the DB.
     paper_id = insert_paper(
@@ -128,14 +140,55 @@ def process_paper(pdf_bytes: bytes, filename: str, output_language: str) -> str:
             "status": "active",
         }
     )
-    _save_pages(paper_id, pages)
-
-    # 4-7. Extract, verify, store, log — against the freshly saved pages.
-    _extract_and_store(paper_id, pages, output_language)
+    try:
+        insert_pages(paper_id, pages)
+        # 4-7. Extract, verify, store, log — against the freshly saved pages.
+        _extract_and_store(paper_id, pages, output_language, started)
+    except Exception:
+        _delete_paper(paper_id)
+        raise
     return paper_id
 
 
-def _extract_and_store(paper_id: str, pages: dict[int, str], output_language: str) -> None:
+def _find_duplicate(filename: str, pages: dict[int, str]) -> str | None:
+    """Id of an uploaded paper with the same filename and the same first page, if any."""
+    client = get_client()
+    candidates = (
+        client.table("papers")
+        .select("id")
+        .eq("filename", filename)
+        .eq("source", "uploaded")
+        .execute()
+        .data
+        or []
+    )
+    first_page = (pages.get(min(pages)) if pages else "") or ""
+    for row in candidates:
+        stored = (
+            client.table("pages")
+            .select("text")
+            .eq("paper_id", row["id"])
+            .eq("page_no", min(pages))
+            .execute()
+            .data
+            or []
+        )
+        if stored and (stored[0].get("text") or "") == first_page:
+            return str(row["id"])
+    return None
+
+
+def _delete_paper(paper_id: str) -> None:
+    """Best-effort rollback of a half-saved paper (pages/cells cascade)."""
+    try:
+        get_client().table("papers").delete().eq("id", paper_id).execute()
+    except Exception:  # noqa: BLE001 — the original error is the one to show
+        pass
+
+
+def _extract_and_store(
+    paper_id: str, pages: dict[int, str], output_language: str, started: float
+) -> None:
     """Steps 3-7 for an already-saved paper (used by process_paper and re-runs)."""
     # 3. Whole paper if it fits the budget, otherwise the keyword fallback.
     budget = int(st.secrets["LLM_MAX_INPUT_TOKENS"] * 0.7)
@@ -169,49 +222,29 @@ def _extract_and_store(paper_id: str, pages: dict[int, str], output_language: st
         _cell_row(paper_id, field, getattr(extraction, field), output_language, pages)
         for field in FIELDS
     ]
-    _upsert_cells(paper_id, rows)
+    _upsert_cells(rows)
 
     # 7. Log the event (evidence of real use).
-    _log_extracted(paper_id, rows)
+    _log_extracted(paper_id, rows, started)
 
 
 def rerun_paper(paper_id: str, output_language: str) -> None:
     """Re-run the extraction for a paper already in the library (Feature 4: e.g. the
     same paper again in the other output language). Replaces its cells."""
+    started = time.time()
     pages = get_pages(paper_id)
-    _extract_and_store(paper_id, pages, output_language)
+    if not pages:
+        raise ValueError("This paper has no stored pages to re-extract.")
+    _extract_and_store(paper_id, pages, output_language, started)
 
 
-def _save_pages(paper_id: str, pages: dict[int, str]) -> None:
-    """Insert pages for a paper. Prefers D's insert_pages helper when it exists and
-    is implemented; falls back to a direct table upsert through get_client()."""
-    db = _db_module()
-    insert_pages = getattr(db, "insert_pages", None)
-    if insert_pages is not None:
-        try:
-            insert_pages(paper_id, pages)
-            return
-        except NotImplementedError:
-            pass
-    get_client().table("pages").upsert(
-        [{"paper_id": paper_id, "page_no": no, "text": text} for no, text in pages.items()]
-    ).execute()
+def _upsert_cells(rows: list[dict]) -> None:
+    """Replace a paper's cells in one statement (primary key paper_id+field), so a
+    failed write never leaves the paper without its previous cells."""
+    get_client().table("matrix_cells").upsert(rows, on_conflict="paper_id,field").execute()
 
 
-def _db_module():
-    from core import db
-
-    return db
-
-
-def _upsert_cells(paper_id: str, rows: list[dict]) -> None:
-    """Replace a paper's cells (re-running replaces, per Section 5)."""
-    client = get_client()
-    client.table("matrix_cells").delete().eq("paper_id", paper_id).execute()
-    client.table("matrix_cells").upsert(rows).execute()
-
-
-def _log_extracted(paper_id: str, rows: list[dict]) -> None:
+def _log_extracted(paper_id: str, rows: list[dict], started: float) -> None:
     from core.events import log_event
 
     log_event(
@@ -219,19 +252,19 @@ def _log_extracted(paper_id: str, rows: list[dict]) -> None:
         {
             "paper_id": paper_id,
             "verified_cells": sum(1 for r in rows if r["verified"]),
-            "seconds": round(time.time() - _start_time, 2),
+            "seconds": round(time.time() - started, 2),
         },
     )
 
 
-_start_time = 0.0
-
-
 def _fetch_cells() -> tuple[list[dict], list[dict]]:
-    """(papers, cells) for all active uploaded papers, via D's client."""
+    """(papers, cells) for all active papers, via D's client (cells of those papers only)."""
     client = get_client()
     papers = client.table("papers").select("*").eq("status", "active").execute().data or []
-    cells = client.table("matrix_cells").select("*").execute().data or []
+    ids = [paper["id"] for paper in papers]
+    if not ids:
+        return papers, []
+    cells = client.table("matrix_cells").select("*").in_("paper_id", ids).execute().data or []
     return papers, cells
 
 
@@ -245,6 +278,12 @@ def _format_cell(cell: dict) -> str:
 
 def get_matrix() -> pd.DataFrame:
     """Wide table: one row per paper, columns Title, Year, Language + the five fields."""
+    return get_matrix_with_cells()[0]
+
+
+def get_matrix_with_cells() -> tuple[pd.DataFrame, dict[str, dict[str, dict]]]:
+    """The matrix table plus {paper_id: {field: cell}}, from one pair of queries
+    (the Library tab's quote expanders reuse the cells instead of re-querying)."""
     papers, cells = _fetch_cells()
     by_paper: dict[str, dict] = {}
     for cell in cells:
@@ -260,22 +299,15 @@ def get_matrix() -> pd.DataFrame:
         for field in FIELDS:
             row[field.capitalize()] = _format_cell(by_paper.get(paper["id"], {}).get(field))
         rows.append(row)
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows), by_paper
 
 
 def export_excel(df: pd.DataFrame) -> bytes:
-    """Excel export (openpyxl engine) including page and verified info in the cells."""
+    """Excel export (openpyxl engine) including page and verified info in the cells.
+    Text that would start a formula (=, +, -, @) is neutralised."""
     buffer = io.BytesIO()
-    df.to_excel(buffer, index=False, engine="openpyxl")
+    df.map(excel_safe).to_excel(buffer, index=False, engine="openpyxl")
     return buffer.getvalue()
-
-
-def get_quotes(paper_id: str) -> dict[str, dict]:
-    """Per-field {value, page, quote, verified} for the row expander."""
-    data = (
-        get_client().table("matrix_cells").select("*").eq("paper_id", paper_id).execute().data or []
-    )
-    return {cell["field"]: cell for cell in data}
 
 
 def get_suggested() -> list[dict]:

@@ -98,7 +98,7 @@ def _render_web_section(question: str) -> None:
                     "role": "system",
                     "content": "Summarise ONLY the given web results. Every claim must cite "
                     "the result id like [W1]. Never add information that is not in the "
-                    "results. Write in the output language set by the user.",
+                    f"results. Write in {settings.output_language()}.",
                 },
                 {"role": "user", "content": f"Question: {question}\n\nResults:\n{joined}"},
             ],

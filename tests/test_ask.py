@@ -40,7 +40,7 @@ def db_mock(monkeypatch):
     monkeypatch.setattr(
         ask, "list_papers", lambda status=None: papers if status == "active" else []
     )
-    monkeypatch.setattr(ask, "get_pages", lambda paper_id: PAGES_SHORT)
+    monkeypatch.setattr(ask, "get_pages_for", lambda ids: {pid: PAGES_SHORT for pid in ids})
     monkeypatch.setattr(ask, "get_client", lambda: FakeClient())
     monkeypatch.setattr(ask.events, "log_event", lambda t, d: event_log.append((t, d)))
     # normalise is Person A's contract and may still be a stub: use a simple
@@ -213,3 +213,50 @@ def test_bm25_index_direct():
     scores = bm25.get_scores(["rice", "yields"])
     assert math.isfinite(float(scores[0]))
     assert float(scores[0]) > float(scores[1]) or scores.sum() >= 0
+
+
+# --- source attribution (audit P0 #3) ------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("source_id", "expected"),
+    [("S1", 0), ("[S3]", 2), ("s2", 1), (" S10 ", 9), ("S1a", None), ("S0", None), ("", None)],
+)
+def test_source_index_parsing(source_id, expected):
+    assert ask._source_index(source_id) == expected
+
+
+def test_claim_is_shown_under_the_source_it_cites(db_mock, monkeypatch):
+    from features.ask import Chunk
+
+    sources = [
+        Chunk(paper_id="p1", page_no=1, title="Paper One", year=2019, text="alpha text"),
+        Chunk(paper_id="p2", page_no=5, title="Paper Two", year=2021, text="beta text"),
+    ]
+    monkeypatch.setattr(ask, "retrieve", lambda question: sources)
+    monkeypatch.setattr(ask, "verify_quote", lambda q, pages, claimed: (True, claimed))
+    answer = make_answer(
+        "Beta matters [S2].",
+        [Claim(text="Beta matters", source_id="S2", quote="beta quote words here now")],
+    )
+    monkeypatch.setattr(ask, "chat_json", lambda *a, **k: answer)
+    result = ask.answer_question("what about beta?")
+    assert len(result["sources"]) == 1
+    shown = result["sources"][0]
+    assert shown["label"] == "[S2]"
+    assert shown["title"] == "Paper Two"
+    assert shown["page"] == 5
+    assert shown["quote"] == "beta quote words here now"
+
+
+def test_prompt_states_the_output_language(db_mock, monkeypatch):
+    monkeypatch.setattr(ask.settings, "output_language", lambda: "Bahasa Melayu")
+    seen = {}
+
+    def fake_chat_json(messages, schema):
+        seen["system"] = messages[0]["content"]
+        return make_answer("", [], insufficient=True)
+
+    monkeypatch.setattr(ask, "chat_json", fake_chat_json)
+    ask.answer_question("rice yields")
+    assert "Bahasa Melayu" in seen["system"]

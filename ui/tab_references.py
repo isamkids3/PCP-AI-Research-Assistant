@@ -41,32 +41,41 @@ def render() -> None:
         return
 
     if st.button("Run check", type="primary"):
-        from features.references import check_document, run_check, summarize_report
+        from features.references import run_check_with_report
 
-        docx_bytes = uploaded.getvalue()
         with st.spinner("Checking references (LLM + Crossref/OpenAlex)..."):
             try:
-                run_check(docx_bytes, uploaded.name, citation_style="APA7")
+                # One pipeline run: the report shown is exactly the one saved.
+                _run_id, report = run_check_with_report(uploaded.getvalue(), uploaded.name)
             except Exception as exc:  # never break the tab
                 st.error(f"Something went wrong: {exc}")
                 return
-            report = check_document(docx_bytes)
+        # Keep the report across reruns (e.g. clicking Download reruns the script).
+        st.session_state["ref_check_report"] = {"filename": uploaded.name, "report": report}
 
-        counts = summarize_report(report)
-        cols = st.columns(len(counts))
-        for col, (label, count) in zip(cols, counts.items()):
-            col.metric(label.replace("_", " ").title(), count)
+    saved = st.session_state.get("ref_check_report")
+    if saved and saved["filename"] == uploaded.name:
+        _render_report(saved["report"], saved["filename"])
 
-        st.divider()
-        st.subheader("References")
-        _rows_table([r for r in report["references"] if r["status"] == "verified"], "verified")
-        for status in ("mismatch", "possible_match", "found_online", "not_found"):
-            _rows_table([r for r in report["references"] if r["status"] == status], status)
-        _rows_table(report["intext_missing_from_list"], "issue")
-        _rows_table(report["list_not_cited"], "issue")
-        _rows_table(report["format"], "issue")
 
-        _download_excel(report, uploaded.name)
+def _render_report(report: dict, filename: str) -> None:
+    from features.references import summarize_report
+
+    counts = summarize_report(report)
+    cols = st.columns(len(counts))
+    for col, (label, count) in zip(cols, counts.items()):
+        col.metric(label.replace("_", " ").title(), count)
+
+    st.divider()
+    st.subheader("References")
+    _rows_table([r for r in report["references"] if r["status"] == "verified"], "verified")
+    for status in ("mismatch", "possible_match", "found_online", "not_found"):
+        _rows_table([r for r in report["references"] if r["status"] == status], status)
+    _rows_table(report["intext_missing_from_list"], "issue")
+    _rows_table(report["list_not_cited"], "issue")
+    _rows_table(report["format"], "issue")
+
+    _download_excel(report, filename)
 
 
 def _download_excel(report: dict, filename: str) -> None:
@@ -74,6 +83,8 @@ def _download_excel(report: dict, filename: str) -> None:
     import io
 
     import pandas as pd
+
+    from core.text_utils import excel_safe
 
     frames = []
     for kind, rows in report.items():
@@ -84,7 +95,10 @@ def _download_excel(report: dict, filename: str) -> None:
         return
     buffer = io.BytesIO()
     with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-        pd.concat(frames, ignore_index=True).to_excel(writer, index=False, sheet_name="report")
+        table = pd.concat(frames, ignore_index=True)
+        # Strings from the document/LLM must not become live formulas in Excel.
+        table = table.map(lambda v: excel_safe(str(v)) if isinstance(v, dict) else excel_safe(v))
+        table.to_excel(writer, index=False, sheet_name="report")
     st.download_button(
         "Download Excel",
         data=buffer.getvalue(),

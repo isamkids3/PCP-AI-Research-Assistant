@@ -43,27 +43,21 @@ def _cache_key(query: str) -> str:
 
 
 def _cache_get(key: str) -> str | None:
-    """Cache lookup through core.cache (Person D's; may still be a stub)."""
+    """Cache lookup through core.cache (never raises)."""
     from core import cache
 
-    try:
-        return cache.cache_get(key)
-    except NotImplementedError:
-        return None
+    return cache.cache_get(key)
 
 
 def _cache_set(key: str, value: str) -> None:
-    """Cache write through core.cache (Person D's; may still be a stub)."""
+    """Cache write through core.cache (never raises)."""
     from core import cache
 
-    try:
-        cache.cache_set(key, value)
-    except NotImplementedError:
-        pass
+    cache.cache_set(key, value)
 
 
 def _log_event(event_type: str, detail: dict) -> None:
-    """Log through core.events (Person D's; may still be a stub). Never raise."""
+    """Log through core.events. Never raise."""
     from core import events
 
     try:
@@ -75,8 +69,8 @@ def _log_event(event_type: str, detail: dict) -> None:
 def _count_today_web_searches() -> int:
     """Count of today's 'web_search' events, read via core.db's client.
 
-    The events table is our usage ledger; a read failure returns 0 so a broken
-    query can never block the feature (the cap is still enforced per call).
+    The events table is our usage ledger. If it cannot be read, the cap is treated
+    as reached (fail closed): a database outage must not mean unlimited paid searches.
     """
     from core import db
 
@@ -91,8 +85,8 @@ def _count_today_web_searches() -> int:
             .execute()
         )
         return response.count or 0
-    except Exception:
-        return 0
+    except Exception:  # noqa: BLE001
+        return _daily_cap()
 
 
 def _run_tavily_query(query: str, max_results: int) -> dict:
@@ -127,20 +121,24 @@ def _parse_results(response: dict) -> list[WebResult]:
 def tavily_search(query: str, max_results: int = 5) -> list[WebResult]:
     """Search the web via Tavily (basic depth, 1 credit).
 
-    - Cache by sha256(query) in the cache table (repeat queries cost nothing).
-    - Check today's web_search event count first; raise WebSearchBudgetExceeded
-      if >= WEB_SEARCH_DAILY_CAP.
+    - Cache by sha256(query) in the cache table (repeat queries cost nothing and
+      are served even when the daily cap is reached).
+    - Then check today's web_search event count; raise WebSearchBudgetExceeded
+      if >= WEB_SEARCH_DAILY_CAP (or if the count cannot be read).
     - Log event 'web_search' with the query (NOT the results).
     - Timeout 20 s, 2 retries with backoff; on other failures return [] (never
       crash the app) and log 'web_search_error'.
     """
-    if _count_today_web_searches() >= _daily_cap():
-        raise WebSearchBudgetExceeded(f"Daily web search cap reached ({_daily_cap()} calls today).")
-
     key = _cache_key(query)
     cached = _cache_get(key)
     if cached is not None:
-        return _parse_results(json.loads(cached))
+        try:
+            return _parse_results(json.loads(cached))
+        except (ValueError, AttributeError):
+            pass  # damaged cache entry: treat as a miss
+
+    if _count_today_web_searches() >= _daily_cap():
+        raise WebSearchBudgetExceeded(f"Daily web search cap reached ({_daily_cap()} calls today).")
 
     last_error = "unknown"
     for attempt in range(3):  # 1 try + 2 retries

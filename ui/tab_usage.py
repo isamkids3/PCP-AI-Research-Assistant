@@ -2,6 +2,10 @@
 
 Evidence of real use: counts per event type, events per day, the last 50
 events, and web-search budget usage against WEB_SEARCH_DAILY_CAP.
+
+Events are read with core.db.select_all (paged), so the numbers stay right after
+the table passes Supabase's 1000-rows-per-response cap; the web-search budget uses
+database-side counts.
 """
 
 from __future__ import annotations
@@ -11,13 +15,29 @@ from datetime import UTC, datetime, timedelta
 import pandas as pd
 import streamlit as st
 
-from core.db import select_rows
+from core.db import count_rows, select_all
 
 WEB_CAP_KEY = "WEB_SEARCH_DAILY_CAP"
 
 
 def _events() -> list[dict]:
-    return select_rows("events")
+    """Every event's type and time (paged past the per-response row cap)."""
+    return select_all("events", "id, event_type, created_at")
+
+
+def _recent_events(limit: int = 50) -> list[dict]:
+    from core.db import get_client
+
+    return (
+        get_client()
+        .table("events")
+        .select("event_type, detail, created_at")
+        .order("created_at", desc=True)
+        .limit(limit)
+        .execute()
+        .data
+        or []
+    )
 
 
 def _parse_dt(value: object) -> datetime | None:
@@ -29,27 +49,25 @@ def _parse_dt(value: object) -> datetime | None:
         return None
 
 
-def _web_search_usage(events: list[dict]) -> tuple[int, int, int]:
-    """Return (today, this_month, cap) web_search counts."""
+def _web_cap() -> int:
     try:
-        cap = int(st.secrets[WEB_CAP_KEY])
+        return int(st.secrets[WEB_CAP_KEY])
     except (KeyError, FileNotFoundError, ValueError):
-        cap = 100
+        return 100
+
+
+def _web_search_usage() -> tuple[int, int, int]:
+    """Return (today, this_month, cap) web_search counts, counted by the database."""
     now = datetime.now(UTC)
     today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    today = month = 0
-    for event in events:
-        if event.get("event_type") != "web_search":
-            continue
-        when = _parse_dt(event.get("created_at"))
-        if when is None:
-            continue
-        if when >= today_start:
-            today += 1
-        if when >= month_start:
-            month += 1
-    return today, month, cap
+    today = count_rows(
+        "events", since=("created_at", today_start.isoformat()), event_type="web_search"
+    )
+    month = count_rows(
+        "events", since=("created_at", month_start.isoformat()), event_type="web_search"
+    )
+    return today, month, _web_cap()
 
 
 def render() -> None:
@@ -67,7 +85,8 @@ def render() -> None:
     # Counts per event type
     counts: dict[str, int] = {}
     for event in events:
-        counts[event["event_type"]] = counts.get(event["event_type"], 0) + 1
+        event_type = event.get("event_type") or "unknown"
+        counts[event_type] = counts.get(event_type, 0) + 1
     st.subheader("Counts per event type")
     st.dataframe(
         pd.DataFrame(
@@ -79,12 +98,15 @@ def render() -> None:
     )
 
     # Web search budget
-    today, month, cap = _web_search_usage(events)
     st.subheader("Web search budget")
-    st.metric("Used today", today, f"of {cap} cap")
-    st.metric("Used this month", month, f"of {cap * 30} (approx.)")
-    if today >= cap:
-        st.warning("Daily web search cap reached — searches are paused until tomorrow.")
+    try:
+        today, month, cap = _web_search_usage()
+        st.metric("Used today", today, f"of {cap} cap")
+        st.metric("Used this month", month, f"of {cap * 30} (approx.)")
+        if today >= cap:
+            st.warning("Daily web search cap reached — searches are paused until tomorrow.")
+    except Exception as exc:  # noqa: BLE001
+        st.error(f"Could not count web searches: {exc}")
 
     # Events per day
     st.subheader("Events per day")
@@ -111,11 +133,11 @@ def render() -> None:
 
     # Last 50 events
     st.subheader("Last 50 events")
-
-    def _sort_key(event: dict) -> str:
-        return str(event.get("created_at") or "")
-
-    recent = sorted(events, key=_sort_key, reverse=True)[:50]
+    try:
+        recent = _recent_events()
+    except Exception as exc:  # noqa: BLE001
+        st.error(f"Could not load recent events: {exc}")
+        return
     st.dataframe(
         pd.DataFrame(
             [

@@ -51,6 +51,9 @@ class FakeQuery:
     def limit(self, _n):
         return self
 
+    def gte(self, *_args, **_kwargs):
+        return self
+
     def execute(self) -> FakeResult:
         if self.error:
             raise self.error
@@ -97,10 +100,12 @@ def test_get_client_missing_secrets(monkeypatch):
         def __getitem__(self, key):
             raise KeyError(key)
 
+    from tests.conftest import REAL_GET_CLIENT
+
     monkeypatch.setattr(db.st, "secrets", EmptySecrets(), raising=False)
-    db.get_client.clear()
+    REAL_GET_CLIENT.clear()
     with pytest.raises(DBError, match="SUPABASE_URL"):
-        db.get_client()
+        REAL_GET_CLIENT()
 
 
 # --- db.list_papers ----------------------------------------------------------
@@ -240,7 +245,8 @@ def test_cache_set_upserts(client):
     set_table(client, "cache", FakeQuery())
     cache.cache_set("k", "v")
     _kind, rows, _oc = get_table(client, "cache").calls[-1]
-    assert rows == {"key": "k", "value": "v"}
+    assert {k: rows[k] for k in ("key", "value")} == {"key": "k", "value": "v"}
+    assert "created_at" in rows  # refreshed on every write so expiry works
 
 
 def test_cache_set_failure_is_silent(client):
@@ -267,7 +273,7 @@ def test_log_event_inserts_row(client):
     kind, rows = get_table(client, "events").calls[-1]
     assert kind == "insert"
     assert rows["event_type"] == "matrix_extracted"
-    assert '"paper_id"' in rows["detail"]
+    assert rows["detail"] == {"paper_id": "u1", "verified": 4}  # a dict for the jsonb column
 
 
 def test_log_event_failure_is_silent(client, capsys):

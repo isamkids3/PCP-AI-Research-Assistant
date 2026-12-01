@@ -7,13 +7,13 @@ to pick_seed or END. Recursion limit 100; the real limits (max_depth, max_candid
 are enforced in code. Graph updates stream to the on_update callback; the Discover
 tab renders the graph's Mermaid diagram.
 
-Dependencies on other people's files (all may still be stubs during the build):
-core.llm.chat_json (A), core.db (D), core.events (D), core.settings (D).
-They are called defensively: a stub or failure degrades the run (screening
-becomes 'uncertain'), it never crashes it."""
+Dependencies on other people's files: core.llm.chat_json (A), core.db (D),
+core.events (D), core.settings (D). They are called defensively: a failure
+degrades the run (screening becomes 'uncertain'), it never crashes it."""
 
 from __future__ import annotations
 
+import sys
 import uuid
 from typing import Any, Callable
 
@@ -44,11 +44,12 @@ class SnowballState(TypedDict, total=False):
     # internal helpers
     current: dict  # the seed popped by pick_seed
     decisions: list[dict]  # screening decisions for this batch
-    screened_rows: list[dict]  # DB rows (with decision/reason) for this batch
+    screened_rows: list[dict]  # DB rows (with decision/reason) for ALL batches so far
+    library: set[str]  # DOIs/OpenAlex ids already in the library (read once per run)
 
 
 def _get_setting(key: str, default: str) -> str:
-    """core.settings.get_setting (Person D's), defaulting safely if still a stub."""
+    """core.settings.get_setting, defaulting safely if the settings table cannot be read."""
     from core import settings
 
     try:
@@ -86,19 +87,19 @@ def _library_keys() -> set[str]:
 
 
 def _db_insert(table: str, rows: list[dict]) -> None:
-    """Insert rows via core.db.get_client (Person D's). Never raise."""
+    """Insert rows via core.db.get_client in one request. Never raise."""
     from core import db
 
+    if not rows:
+        return
     try:
-        client = db.get_client()
-        for row in rows:
-            client.table(table).insert(row).execute()
-    except Exception:
-        pass
+        db.get_client().table(table).insert(rows).execute()
+    except Exception as exc:  # noqa: BLE001 — persistence is best effort
+        print(f"[snowball] insert into {table} failed: {exc}", file=sys.stderr)
 
 
 def _chat_json(messages: list[dict], schema: type) -> Any:
-    """core.llm.chat_json (Person A's); may raise LLMError or be a stub."""
+    """core.llm.chat_json (Person A's); may raise LLMError."""
     from core import llm
 
     return llm.chat_json(messages, schema)
@@ -125,8 +126,8 @@ def _work_oa_url(work: dict) -> str | None:
 def _screen_one(candidate: Candidate, criteria: str, language: str) -> Screen:
     """Screen one candidate against the inclusion criteria via chat_json.
 
-    No abstract -> uncertain / 'No abstract available'. A chat_json failure or
-    stub also degrades to uncertain rather than crashing the run."""
+    No abstract -> uncertain / 'No abstract available'. A chat_json failure
+    also degrades to uncertain rather than crashing the run."""
     if not candidate.abstract:
         return Screen(
             decision="uncertain",
@@ -183,7 +184,9 @@ def fetch_neighbours(state: SnowballState) -> dict:
     seed = item.get("paper", {})
     depth = item.get("depth", 0)
     seen = set(state["seen"])
-    library = _library_keys()
+    library = state.get("library")
+    if library is None:
+        library = _library_keys()
     results = list(state["results"])
 
     identifier = seed.get("openalex_id") or seed.get("doi")
@@ -277,7 +280,6 @@ def decide_follow(state: SnowballState) -> dict:
             queue.append({"paper": candidate.model_dump(), "depth": candidate.depth})
 
     _db_insert("snowball_candidates", rows)
-    _log_event("snowball_run", {"run_id": state["run_id"], **counts, "total": len(results)})
     log.append(
         f"Screened {len(rows)} papers ({counts['include']} include, "
         f"{counts['exclude']} exclude, {counts['uncertain']} uncertain)"
@@ -288,7 +290,9 @@ def decide_follow(state: SnowballState) -> dict:
         "log": log,
         "pending": [],
         "decisions": [],
-        "screened_rows": rows,
+        # Accumulate: overwriting kept only the last seed's decisions, so earlier
+        # candidates came back without decision/reason (and no Accept button).
+        "screened_rows": list(state.get("screened_rows") or []) + rows,
     }
 
 
@@ -349,6 +353,8 @@ def run_snowball(
         "max_depth": max_depth,
         "max_candidates": max_candidates,
         "log": [f"Starting snowball run with {len(seeds)} seed paper(s)"],
+        "screened_rows": [],
+        "library": _library_keys(),  # once per run, not once per seed
     }
 
     final: dict = dict(initial)
@@ -371,11 +377,15 @@ def run_snowball(
     for row in final.get("screened_rows", []) or []:
         if row.get("openalex_id"):
             decisions_by_id[row["openalex_id"]] = row
+    counts = {"include": 0, "exclude": 0, "uncertain": 0}
     for result in results:
         row = decisions_by_id.get(result.get("openalex_id") or "")
         if row:
             result["decision"] = row["decision"]
             result["reason"] = row["reason"]
+            counts[row["decision"]] = counts.get(row["decision"], 0) + 1
+    # One usage event per run (not per batch), with the run's totals.
+    _log_event("snowball_run", {"run_id": run_id, **counts, "total": len(results)})
     return {
         "run_id": run_id,
         "results": results,

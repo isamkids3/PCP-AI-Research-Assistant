@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sys
 
 from features.references_schemas import CitationKey
 
@@ -21,7 +22,15 @@ _YEAR = r"(?:\d{4}[a-z]?|n\.d\.?)"
 # (Smith et al., 2020a; Lee, 2019). We capture any paren group and parse
 # each ";"-separated segment as "<authors>, <year>".
 _PAREN_ANY_RE = re.compile(r"\(([^()]*)\)")
-_SEGMENT_RE = re.compile(rf"^(.*?)[,\s]+({_YEAR})$")
+# Optional locator after the year: (Smith, 2020, p. 5) / (Smith, 2020, pp. 3-4) / para. 2
+_LOCATOR = r"(?:\s*,\s*(?:p|pp|para|chap|ch)\.?\s*[\d\-–]+)?"
+_SEGMENT_RE = re.compile(rf"^(.*?)[,\s]+({_YEAR}){_LOCATOR}$")
+# Words that start a sentence or a parenthetical, not a surname: "As Lee (2019)", "(see Lee, 2019)".
+_LEADING_WORDS_RE = re.compile(
+    r"^(?:(?:as|in|see|also|by|and|but|while|whereas|unlike|like|following|according\s+to|"
+    r"e\.g\.,?|cf\.)\s+)+",
+    re.IGNORECASE,
+)
 
 # Narrative citation: Smith (2020), Smith et al. (2020), Ahmad Faizal (2019)
 _NARRATIVE_RE = re.compile(rf"\b({_NAME}{_ETAL})\s*\(({_YEAR})\)")
@@ -35,14 +44,17 @@ def _norm_name(name: str) -> str:
 
 
 def _split_authors(fragment: str) -> list[str]:
-    """Split 'Smith & Lee' / 'Smith and Lee' into author chunks."""
-    parts = re.split(r"\s*(?:&|and)\s*", fragment)
+    """Split 'Smith & Lee' / 'Smith and Lee' / 'Ahmad dan Lee' into author chunks.
+
+    Word boundaries matter: 'Holland', 'Ferdinand' and 'Candy' must stay whole."""
+    parts = re.split(r"\s*(?:&|\band\b|\bdan\b)\s*", fragment)
     return [p.strip() for p in parts if p.strip()]
 
 
 def _make_key(author_fragment: str, year: str, original: str) -> CitationKey:
     """Build a CitationKey, dropping 'et al.' and trailing initials."""
-    author = re.sub(r"\s*et\s+al\.?\s*$", "", author_fragment.strip())
+    author = _LEADING_WORDS_RE.sub("", author_fragment.strip())
+    author = re.sub(r"\s*et\s+al\.?\s*$", "", author)
     author = re.sub(r"\s+\b[A-Z]\.$", "", author).strip()
     return CitationKey(surname=_norm_name(author), year=year.strip(), text=original)
 
@@ -284,6 +296,12 @@ def parse_references(batch: list[str]) -> list:
         {"role": "user", "content": "\n".join(f"{i + 1}. {r}" for i, r in enumerate(batch))},
     ]
     result = chat_json(messages, ParsedRefList)
+    if len(result.items) != len(batch):
+        # A skipped or merged entry would shift every later raw string onto the wrong
+        # parse; the caller falls back to raw-only entries for this batch instead.
+        raise ValueError(
+            f"LLM returned {len(result.items)} parsed references for {len(batch)} entries"
+        )
     parsed: list[ParsedRef] = []
     for raw, ref in zip(batch, result.items):
         ref.raw = raw
@@ -315,22 +333,26 @@ def parse_all_references(entries: list[str]) -> list:
 # ---------------------------------------------------------------------------
 
 
+_SOURCE_LABEL = {"crossref": "Crossref", "openalex": "OpenAlex"}
+
+
+def _simple_of(candidate: dict) -> dict:
+    """The flattened {title, year, doi, authors} view of a Crossref or OpenAlex item."""
+    simple = candidate.get("_simple")
+    if simple is None:
+        from features.apis.crossref import to_simple
+
+        simple = to_simple(candidate)
+    return simple
+
+
 def _best_candidate(ref, candidates: list[dict]) -> tuple[object | None, float]:
-    """Pick the candidate with the best token_set_ratio on normalised titles."""
-    from rapidfuzz.fuzz import token_set_ratio
+    """Pick the candidate whose title best matches the reference's (title_score)."""
+    from core.text_utils import title_score
 
-    from core.text_utils import normalise
-
-    ref_title = normalise(ref.title or "")
     best, best_score = None, -1.0
     for cand in candidates:
-        simple = cand.get("_simple")
-        if simple is None:
-            from features.apis.crossref import to_simple
-
-            simple = to_simple(cand)
-        title = simple.get("title") or ""
-        score = float(token_set_ratio(ref_title, normalise(title))) if ref_title and title else 0.0
+        score = title_score(ref.title, _simple_of(cand).get("title"))
         if score > best_score:
             best, best_score = cand, score
     return best, best_score
@@ -338,9 +360,10 @@ def _best_candidate(ref, candidates: list[dict]) -> tuple[object | None, float]:
 
 def lookup_reference(ref) -> tuple[object | None, float]:
     """Look a reference up: DOI → Crossref; otherwise Crossref bibliographic
-    search; still poor → OpenAlex search_works (Person C's, may be a stub).
-    Returns (best_candidate, score)."""
-    from features.apis import crossref
+    search; still poor → OpenAlex search_works.
+    Returns (best_candidate, score). OpenAlex candidates carry `_simple` (their
+    flattened view) and `_source="openalex"` so classify() reads them correctly."""
+    from features.apis import crossref, openalex
 
     candidates: list[dict] = []
     if ref.doi:
@@ -348,52 +371,47 @@ def lookup_reference(ref) -> tuple[object | None, float]:
         if by_doi:
             candidates = [by_doi]
     if not candidates:
-        query = " ".join(part for part in [ref.title, (ref.authors or [None])[0], ref.year] if part)
-        candidates = crossref.search_bibliographic(query, rows=3)
+        query = " ".join(
+            str(part) for part in [ref.title, (ref.authors or [None])[0], ref.year] if part
+        )
+        candidates = crossref.search_bibliographic(query, rows=3) if query else []
     best, score = _best_candidate(ref, candidates)
-    if best is None or score < 75:
+    if (best is None or score < 75) and ref.title:
         try:
-            from features.apis import openalex
-
-            oa_candidates = openalex.search_works(ref.title or "")
+            oa_candidates = [
+                {**work, "_simple": openalex.to_simple(work), "_source": "openalex"}
+                for work in openalex.search_works(ref.title)
+            ]
             oa_best, oa_score = _best_candidate(ref, oa_candidates)
             if oa_score > score:
                 best, score = oa_best, oa_score
-        except NotImplementedError:
-            pass  # Person C's OpenAlex client is still a stub
-        except Exception:
+        except Exception:  # noqa: BLE001 — OpenAlex is only a fallback
             pass
     return best, score
 
 
 def classify(ref, candidate: dict | None) -> dict:
-    """Score candidate vs ref with rapidfuzz token_set_ratio on normalised titles
-    and apply the thresholds: >=90 verified/mismatch (compare year+DOI), 75-89
-    possible_match, <75 not_found (never say a reference is fake).
+    """Score candidate vs ref with title_score (normalised titles) and apply the
+    thresholds: >=90 verified/mismatch (compare year+DOI), 75-89 possible_match,
+    <75 not_found (never say a reference is fake).
 
     Returns a dict: {status, issue, matched, score}."""
-    from rapidfuzz.fuzz import token_set_ratio
-
-    from core.text_utils import normalise
-    from features.apis.crossref import to_simple
+    from core.text_utils import title_score
 
     if candidate is None:
         return {"status": "not_found", "issue": _LOOKUP_NOT_FOUND, "matched": None, "score": None}
 
-    simple = candidate.get("_simple") or to_simple(candidate)
-    ref_title = normalise(ref.title or "")
+    simple = _simple_of(candidate)
+    source = candidate.get("_source", "crossref")
+    source_label = _SOURCE_LABEL.get(source, source)
     cand_title = simple.get("title") or ""
-    score = (
-        float(token_set_ratio(ref_title, normalise(cand_title)))
-        if ref_title and cand_title
-        else 0.0
-    )
+    score = title_score(ref.title, cand_title)
     matched = {
         "title": cand_title or None,
         "year": simple.get("year"),
         "doi": simple.get("doi"),
-        "url": candidate.get("URL"),
-        "source": "crossref",
+        "url": candidate.get("URL") or simple.get("url"),
+        "source": source,
     }
 
     if score >= 90:
@@ -401,11 +419,11 @@ def classify(ref, candidate: dict | None) -> dict:
         ref_year = str(ref.year or "").strip()
         cand_year = str(simple.get("year") or "")
         if ref_year and cand_year and ref_year != cand_year:
-            issues.append(f"Year is {ref_year} in your list but {cand_year} in Crossref")
+            issues.append(f"Year is {ref_year} in your list but {cand_year} in {source_label}")
         ref_doi = (ref.doi or "").lower().rstrip(".")
         cand_doi = (simple.get("doi") or "").lower()
         if ref_doi and cand_doi and ref_doi != cand_doi:
-            issues.append(f"DOI is {ref_doi} in your list but {cand_doi} in Crossref")
+            issues.append(f"DOI is {ref_doi} in your list but {cand_doi} in {source_label}")
         if issues:
             return {
                 "status": "mismatch",
@@ -430,15 +448,14 @@ def _apply_repair_result(ref, verdict: dict, repair) -> dict:
     The agent proposes; code decides. A web-only match can only become
     'found_online' (score >= 90), never 'verified'. On any disagreement or
     failure, keep our own verdict."""
-    from rapidfuzz.fuzz import token_set_ratio
-
-    from core.text_utils import normalise
+    from core.text_utils import title_score
 
     if getattr(repair, "status", None) == "not_found" or not getattr(repair, "matched", None):
         return verdict  # agent found nothing better — keep ours
     matched = repair.matched or {}
     agent_title = matched.get("title") or ""
-    score = float(token_set_ratio(normalise(ref.title or ""), normalise(agent_title)))
+    year = matched.get("year")
+    score = title_score(ref.title, agent_title)
     source = (matched.get("source") or "").lower()
     is_web_only = source in {"web", "web_search", "tavily"}
 
@@ -455,7 +472,6 @@ def _apply_repair_result(ref, verdict: dict, repair) -> dict:
             }
         return verdict  # below 90: web match is not good enough
     if score >= 90:
-        year = matched.get("year")
         if verdict["status"] == "mismatch":
             return verdict  # our mismatch detail (year/DOI diff) is more precise
         return {
@@ -479,11 +495,12 @@ def _apply_repair_result(ref, verdict: dict, repair) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def check_document(docx_bytes: bytes) -> dict:
+def check_document(docx_bytes: bytes, citation_style: str | None = None) -> dict:
     """Full pipeline: read .docx, find the reference list heading
     (References|Reference List|Bibliography|Rujukan|Bibliografi), parse, look up,
     classify, run the repair agent on weak results, in-text vs list cross-check,
-    format checks. Returns a report dict (no DB writes — see run_check)."""
+    format checks. Returns a report dict (no DB writes — see run_check).
+    `citation_style` overrides the citation_style setting when given."""
     import io
 
     import docx as docx_lib
@@ -496,7 +513,7 @@ def check_document(docx_bytes: bytes) -> dict:
     body_paragraphs, entries = find_reference_section(paragraphs)
     body_text = "\n".join(body_paragraphs)
 
-    citation_style = (get_setting("citation_style", "APA7") or "APA7").upper()
+    citation_style = (citation_style or get_setting("citation_style", "APA7") or "APA7").upper()
 
     report: dict = {
         "references": [],
@@ -515,10 +532,8 @@ def check_document(docx_bytes: bytes) -> dict:
             try:
                 repair = repair_reference(ref)
                 verdict = _apply_repair_result(ref, verdict, repair)
-            except NotImplementedError:
-                pass  # Person C's agent is still a stub
-            except Exception:
-                pass  # keep our own result
+            except Exception as exc:  # noqa: BLE001 — keep our own result, but say why
+                print(f"[references] repair failed for {ref.raw[:60]!r}: {exc}", file=sys.stderr)
         report["references"].append(
             {
                 "raw": ref.raw,
@@ -558,16 +573,28 @@ def check_document(docx_bytes: bytes) -> dict:
     return report
 
 
+# Report section -> ref_check_items.kind (the schema uses the singular 'reference').
+_ITEM_KIND = {"references": "reference"}
+
+
 def run_check(docx_bytes: bytes, filename: str, citation_style: str) -> str:
     """Run check_document and persist the run: rows into ref_check_runs and
     ref_check_items (via core.db.get_client), then log 'refs_checked' with
     counts. Returns run_id."""
+    return run_check_with_report(docx_bytes, filename, citation_style)[0]
+
+
+def run_check_with_report(
+    docx_bytes: bytes, filename: str, citation_style: str | None = None
+) -> tuple[str, dict]:
+    """Like run_check, but also returns the report so the UI shows exactly what
+    was saved without running the whole pipeline a second time."""
     import uuid
 
     from core.db import get_client
     from core.events import log_event
 
-    report = check_document(docx_bytes)
+    report = check_document(docx_bytes, citation_style)
     run_id = str(uuid.uuid4())
     client = get_client()
 
@@ -578,7 +605,7 @@ def run_check(docx_bytes: bytes, filename: str, citation_style: str) -> str:
             items.append(
                 {
                     "run_id": run_id,
-                    "kind": kind,
+                    "kind": _ITEM_KIND.get(kind, kind),
                     "raw": row.get("raw", ""),
                     "status": row.get("status", "issue"),
                     "issue": row.get("issue"),
@@ -593,7 +620,7 @@ def run_check(docx_bytes: bytes, filename: str, citation_style: str) -> str:
     for item in items:
         counts[item["status"]] = counts.get(item["status"], 0) + 1
     log_event("refs_checked", counts)
-    return run_id
+    return run_id, report
 
 
 def summarize_report(report: dict) -> dict:

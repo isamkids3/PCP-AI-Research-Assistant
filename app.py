@@ -5,6 +5,9 @@ shown only if flag("tab_<name>") is true, so unfinished tabs stay hidden — own
 switch their tab on by setting flag_tab_<name> = 'true' in the settings table.
 Never change this file during the build day."""
 
+import hmac
+import time
+
 import streamlit as st
 
 import core.settings as settings
@@ -16,20 +19,47 @@ from ui.tab_references import render as render_references
 from ui.tab_settings import render as render_settings
 from ui.tab_usage import render as render_usage
 
+MAX_PASSWORD_ATTEMPTS = 5
+LOCKOUT_SECONDS = 30
+
 
 def check_password() -> bool:
-    """Password gate using st.secrets['APP_PASSWORD']; auth state in session."""
+    """Password gate using st.secrets['APP_PASSWORD']; auth state in session.
+
+    Constant-time comparison, and after MAX_PASSWORD_ATTEMPTS wrong tries the
+    session is locked for LOCKOUT_SECONDS."""
     if st.session_state.get("authenticated"):
         return True
+    locked_until = st.session_state.get("password_locked_until", 0.0)
+    if time.time() < locked_until:
+        st.error(f"Too many attempts. Try again in {int(locked_until - time.time()) + 1} s.")
+        return False
     password = st.text_input("Password", type="password")
     if password:
         try:
-            if password == st.secrets["APP_PASSWORD"]:
-                st.session_state["authenticated"] = True
-                st.rerun()
-        except KeyError:
+            expected = str(st.secrets["APP_PASSWORD"])
+        except (KeyError, FileNotFoundError):
             st.error("APP_PASSWORD is not set in secrets.")
+            return False
+        if hmac.compare_digest(password.encode("utf-8"), expected.encode("utf-8")):
+            st.session_state["authenticated"] = True
+            st.session_state.pop("password_attempts", None)
+            st.rerun()
+        attempts = st.session_state.get("password_attempts", 0) + 1
+        st.session_state["password_attempts"] = attempts
+        if attempts >= MAX_PASSWORD_ATTEMPTS:
+            st.session_state["password_attempts"] = 0
+            st.session_state["password_locked_until"] = time.time() + LOCKOUT_SECONDS
+        st.error("Wrong password.")
     return False
+
+
+def _save_sidebar_language() -> None:
+    """Persist the sidebar choice: it is the same global setting as the Settings tab."""
+    try:
+        settings.set_setting("language", st.session_state["sidebar_language"])
+    except Exception as exc:  # noqa: BLE001 — never crash the app
+        st.sidebar.error(f"Could not save the language: {exc}")
 
 
 def main() -> None:
@@ -38,13 +68,15 @@ def main() -> None:
         st.stop()
 
     # Global language setting (EN/BM) in the sidebar.
-    language = settings.get_setting("language", default="EN") or "EN"
+    # The stored setting is the source of truth; syncing it into the widget state on
+    # every run keeps the sidebar right after the Settings tab changes the language.
+    st.session_state["sidebar_language"] = settings.output_language_code()
     st.sidebar.title("PhD Research Assistant")
     st.sidebar.selectbox(
         "Output language",
         options=["EN", "BM"],
-        index=0 if language == "EN" else 1,
         key="sidebar_language",
+        on_change=_save_sidebar_language,
     )
 
     tabs = [

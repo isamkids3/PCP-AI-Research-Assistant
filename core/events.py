@@ -18,7 +18,9 @@ def log_event(event_type: str, detail: dict) -> None:
         get_client().table("events").insert(
             {
                 "event_type": event_type,
-                "detail": json.dumps(detail, ensure_ascii=False, default=str),
+                # A dict, not a JSON string: `detail` is jsonb, so detail->>'key' must work.
+                # The dumps/loads round trip makes non-JSON values (UUIDs, dates) strings.
+                "detail": json.loads(json.dumps(detail, ensure_ascii=False, default=str)),
                 "created_at": datetime.now(UTC).isoformat(),
             }
         ).execute()
