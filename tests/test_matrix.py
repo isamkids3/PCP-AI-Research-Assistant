@@ -55,11 +55,13 @@ class FakeSupabase:
         self._table = "papers"
         self._filters: list[tuple[str, str]] = []
         self._update_values: dict | None = None
+        self._order: str | None = None
 
     def table(self, name: str) -> "FakeSupabase":
         self._table = name
         self._filters = []
         self._update_values = None
+        self._order = None
         return self
 
     def insert(self, row: dict | list[dict]) -> "FakeSupabase":
@@ -88,6 +90,10 @@ class FakeSupabase:
                     if any(old.get(k) != new.get(k) for k in keys)
                 ]
             self.tables[self._table].append(dict(new))
+        return self
+
+    def order(self, column: str, desc: bool = False) -> "FakeSupabase":
+        self._order = column
         return self
 
     def in_(self, column: str, values) -> "FakeSupabase":
@@ -124,7 +130,10 @@ class FakeSupabase:
                 row.update(self._update_values)
             result.data = self._matching()
         else:
-            result.data = [dict(r) for r in self._matching()]
+            rows = [dict(r) for r in self._matching()]
+            if self._order:
+                rows.sort(key=lambda r: str(r.get(self._order) or ""))
+            result.data = rows
         return result
 
 
@@ -347,3 +356,24 @@ def test_rerun_paper_uses_stored_pages(db, secrets, monkeypatch):
     prompt = cj.call_args.args[0][0]["content"]
     assert "Bahasa Melayu" in prompt
     assert all(c["output_language"] == "BM" for c in db.tables["matrix_cells"])
+
+
+def test_matrix_rows_are_numbered_from_one_in_upload_order(db):
+    db.tables["papers"] = [
+        {"id": "p-new", "title": "Newer", "status": "active", "created_at": "2026-03-01"},
+        {"id": "p-old", "title": "Older", "status": "active", "created_at": "2026-01-01"},
+    ]
+    df = get_matrix()
+    assert df.index.name == "No."
+    assert list(df.index) == [1, 2]
+    assert list(df["Title"]) == ["Older", "Newer"]  # oldest upload is paper 1
+    filtered = df[df["Title"] == "Newer"]
+    assert list(filtered.index) == [2]  # a filter keeps each paper's number
+
+
+def test_excel_export_has_no_index_column(db):
+    db.tables["papers"] = [{"id": "p1", "title": "Only", "status": "active", "created_at": "1"}]
+    import io
+
+    ws = load_workbook(io.BytesIO(export_excel(get_matrix()))).active
+    assert ws["A1"].value == "Paper ID"

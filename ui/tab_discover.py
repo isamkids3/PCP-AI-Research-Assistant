@@ -107,7 +107,7 @@ def _results_table(results: list[dict]) -> None:
             if c in df.columns
         ]
     ]
-    st.dataframe(show, use_container_width=True)
+    st.dataframe(show, width="stretch")
 
 
 def _accept_reject_buttons(results: list[dict]) -> None:

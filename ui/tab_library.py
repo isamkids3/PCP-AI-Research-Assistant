@@ -2,7 +2,13 @@
 
 import streamlit as st
 
-from core.settings import output_language_code
+from core.settings import LANGUAGE_LABEL, output_language_code
+from features.library_summary import (
+    LibrarySummary,
+    PaperEntry,
+    entries_from_matrix,
+    summarise_library,
+)
 from features.matrix import (
     FIELDS,
     DuplicatePaperError,
@@ -13,6 +19,13 @@ from features.matrix import (
     process_paper,
     rerun_paper,
 )
+from ui.components import info_note
+
+SUMMARY_NOTE = "AI-written from your matrix — check the papers before citing."
+
+
+class _NoSummary(Exception):
+    """The summary could not be written (empty library or LLM failure)."""
 
 
 def _upload_section(language: str) -> None:
@@ -41,8 +54,39 @@ def _upload_section(language: str) -> None:
                 progress.progress((i + 1) / len(files))
 
 
-def _matrix_table(language: str) -> None:
-    df, cells_by_paper = get_matrix_with_cells()
+@st.cache_data(ttl=3600, show_spinner=False)
+def _cached_summary(entries: tuple[PaperEntry, ...], language: str) -> dict | None:
+    """Per-process cache on top of chat_json's DB cache: an unchanged library and
+    language don't even cost a database read on rerun. Failures (None) are not kept."""
+    summary = summarise_library(entries, language)
+    if summary is None:
+        raise _NoSummary  # st.cache_data never stores exceptions, so a failure retries
+    return summary.model_dump()
+
+
+def _summary_section(df, cells_by_paper: dict[str, dict[str, dict]], language: str) -> None:
+    """AI overview of the whole library, citing papers by their matrix number."""
+    if df.empty:
+        return
+    st.subheader("Library summary")
+    info_note(SUMMARY_NOTE)
+    entries = entries_from_matrix(df, cells_by_paper)
+    try:
+        with st.spinner("Summarising your library…"):
+            summary = LibrarySummary(**_cached_summary(entries, LANGUAGE_LABEL[language]))
+    except Exception:  # noqa: BLE001 — the matrix must still render
+        st.caption("The library summary isn't available right now.")
+        return
+    st.markdown(summary.overview)
+    for theme in summary.themes:
+        papers = f" *(papers {', '.join(str(n) for n in theme.papers)})*" if theme.papers else ""
+        st.markdown(f"**{theme.heading}** — {theme.text}{papers}")
+    if summary.gaps:
+        st.markdown("**Gaps and recurring limitations**")
+        st.markdown("\n".join(f"- {gap}" for gap in summary.gaps))
+
+
+def _matrix_table(df, cells_by_paper: dict[str, dict[str, dict]], language: str) -> None:
     if df.empty:
         st.info("No papers extracted yet. Upload PDFs above.")
         return
@@ -52,7 +96,7 @@ def _matrix_table(language: str) -> None:
     if year_filter != "All years":
         df = df[df["Year"] == year_filter]
 
-    st.dataframe(df.drop(columns=["Paper ID"]), use_container_width=True)
+    st.dataframe(df.drop(columns=["Paper ID"]), width="stretch")
 
     st.download_button(
         "Download Excel",
@@ -68,9 +112,9 @@ def _quotes_expanders(df, cells_by_paper: dict[str, dict[str, dict]], language: 
     """Quote expanders built from the cells get_matrix already loaded (no query per paper)."""
     st.subheader("Quotes")
     other_language = "BM" if language == "EN" else "EN"
-    for paper_id, title in zip(df["Paper ID"], df["Title"]):
+    for number, paper_id, title in zip(df.index, df["Paper ID"], df["Title"]):
         quotes = cells_by_paper.get(paper_id, {})
-        with st.expander(f"Quotes — {title}"):
+        with st.expander(f"Quotes — [{number}] {title}"):
             for field in FIELDS:
                 cell = quotes.get(field)
                 if not cell or not cell.get("quote"):
@@ -101,8 +145,14 @@ def _suggested_section() -> None:
 
 def render() -> None:
     st.title("Library & Matrix")
+    # Filled last (below), but shown here under the title: that way papers extracted in
+    # this same run are included and extraction warnings stay visible (no forced rerun).
+    summary_slot = st.container()
     # Feature 4: one global output language, set in the sidebar / Settings tab.
     language = output_language_code()
     _upload_section(language)
-    _matrix_table(language)
+    df, cells_by_paper = get_matrix_with_cells()
+    _matrix_table(df, cells_by_paper, language)
     _suggested_section()
+    with summary_slot:
+        _summary_section(df, cells_by_paper, language)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import streamlit as st
 
 from core import events, settings
+from ui.components import page_header
 
 LANGUAGES = {"EN": "English", "BM": "Bahasa Melayu"}
 CITATION_STYLES = ["APA7", "NUMERIC"]
@@ -31,7 +32,7 @@ def _save(key: str, value: str) -> None:
 
 
 def render() -> None:
-    st.header("Settings")
+    page_header("Settings", "Changes save as soon as you make them and apply to every tab.")
 
     language = settings.get_setting("language", "EN") or "EN"
     new_language = st.radio(
