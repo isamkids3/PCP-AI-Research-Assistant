@@ -17,6 +17,7 @@ from core.text_utils import excel_safe, verify_quote
 from features.matrix_schemas import PaperExtraction
 
 FIELDS = ["aim", "method", "sample", "findings", "limitations"]
+NUMBER_COLUMN = "No."  # 1-based paper number: the matrix index and the summary's [n] citations
 
 # Keyword fallback (Section 5 step 3): score pages per field when the paper is over budget.
 FIELD_KEYWORDS = {
@@ -258,9 +259,14 @@ def _log_extracted(paper_id: str, rows: list[dict], started: float) -> None:
 
 
 def _fetch_cells() -> tuple[list[dict], list[dict]]:
-    """(papers, cells) for all active papers, via D's client (cells of those papers only)."""
+    """(papers, cells) for all active papers, via D's client (cells of those papers only).
+
+    Papers come oldest first, so each paper keeps the same number across reloads."""
     client = get_client()
-    papers = client.table("papers").select("*").eq("status", "active").execute().data or []
+    papers = (
+        client.table("papers").select("*").eq("status", "active").order("created_at").execute().data
+        or []
+    )
     ids = [paper["id"] for paper in papers]
     if not ids:
         return papers, []
@@ -283,7 +289,10 @@ def get_matrix() -> pd.DataFrame:
 
 def get_matrix_with_cells() -> tuple[pd.DataFrame, dict[str, dict[str, dict]]]:
     """The matrix table plus {paper_id: {field: cell}}, from one pair of queries
-    (the Library tab's quote expanders reuse the cells instead of re-querying)."""
+    (the Library tab's quote expanders reuse the cells instead of re-querying).
+
+    Rows are numbered from 1 in upload order (index "No."). Filtering keeps the
+    numbers, so "[3]" in the library summary always means row 3."""
     papers, cells = _fetch_cells()
     by_paper: dict[str, dict] = {}
     for cell in cells:
@@ -299,7 +308,7 @@ def get_matrix_with_cells() -> tuple[pd.DataFrame, dict[str, dict[str, dict]]]:
         for field in FIELDS:
             row[field.capitalize()] = _format_cell(by_paper.get(paper["id"], {}).get(field))
         rows.append(row)
-    return pd.DataFrame(rows), by_paper
+    return pd.DataFrame(rows, index=pd.RangeIndex(1, len(rows) + 1, name=NUMBER_COLUMN)), by_paper
 
 
 def export_excel(df: pd.DataFrame) -> bytes:
