@@ -183,3 +183,24 @@ def get_pages_for(paper_ids: list[str]) -> dict[str, dict[int, str]]:
         if len(batch) < SELECT_PAGE_SIZE:
             return result
         start += SELECT_PAGE_SIZE
+
+
+RESET_FUNCTION = "reset_all_data"
+RESET_SETUP_HINT = (
+    "Reset isn't set up yet: run sql/02_d_reset_all_data.sql in the Supabase SQL editor first."
+)
+
+
+def reset_all_data() -> None:
+    """Wipe every record (keeping feature flags) via the reset_all_data() database
+    function: one transaction, so it either fully succeeds or deletes nothing.
+    Raises DBError; a clear setup hint when the function hasn't been created yet."""
+    try:
+        get_client().rpc(RESET_FUNCTION).execute()
+    except DBError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        text = str(exc)
+        if "PGRST202" in text or "Could not find the function" in text:
+            raise DBError(RESET_SETUP_HINT) from exc
+        raise DBError(f"Could not reset the data: {exc}") from exc

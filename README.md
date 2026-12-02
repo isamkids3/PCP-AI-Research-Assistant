@@ -80,6 +80,7 @@ Schema changes after Step 0 go in **new** numbered files
 | File | What it does |
 |---|---|
 | `sql/01_d_enable_rls.sql` | Enables Row Level Security on all 12 tables, with no policies |
+| `sql/02_d_reset_all_data.sql` | Adds `reset_all_data()`, used by Settings → Reset all data (run once) |
 
 **Row Level Security:** without RLS, anyone holding the anon key (which
 Supabase treats as public) could read and change every table through the REST
@@ -145,6 +146,22 @@ change). Working against an unfinished teammate contract? Mock it in tests
 - **BM25, not embeddings.** Ask-my-library uses `rank_bm25` keyword retrieval
   per the allowed-library list; the known limitation (keyword search works
   best when the question uses the papers' language) is shown in the UI.
+
+## Starting over for a new user
+
+Settings → **Reset all data** wipes the app back to a clean slate: every paper (with its
+pages and matrix), reference check, feedback item, Discover run, Ask question, usage event
+and cached API/LLM reply, and it resets language, citation style, inclusion criteria and
+chapters to their defaults. **Feature flags are kept** (so the tabs stay visible), and the
+app password and API keys live in secrets, so they are untouched.
+
+- It asks twice: a summary of what will be deleted (with counts), then you must type `RESET`.
+- It runs as one database transaction (`reset_all_data()`), so it either fully succeeds or
+  deletes nothing.
+- One-time setup: run `sql/02_d_reset_all_data.sql` in the Supabase SQL editor. Until then
+  the button explains that the reset isn't set up yet.
+- There is no undo. Export anything you need first (the matrix and reference reports have
+  Excel downloads).
 
 ## Troubleshooting
 
