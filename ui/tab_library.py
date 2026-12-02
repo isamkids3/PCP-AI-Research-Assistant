@@ -148,7 +148,9 @@ def render() -> None:
     st.title("Library & Matrix")
     # Filled last (below), but shown here under the title: that way papers extracted in
     # this same run are included and extraction warnings stay visible (no forced rerun).
+    # Page order: summary, connections graph, then upload / matrix / quotes / suggested.
     summary_slot = st.container()
+    connections_slot = st.container()
     # Feature 4: one global output language, set in the sidebar / Settings tab.
     language = output_language_code()
     _upload_section(language)
@@ -157,9 +159,17 @@ def render() -> None:
     _suggested_section()
     with summary_slot:
         _summary_section(df, cells_by_paper, language)
-    with st.expander("Connections between your papers"):
-        if flag("citation_graph"):
-            try:
-                render_connections()
-            except Exception as e:  # noqa: BLE001 — one section must not break the tab
-                st.error(f"Connections view unavailable: {e}")
+    with connections_slot:
+        _connections_section(df, cells_by_paper)
+
+
+def _connections_section(df, cells_by_paper: dict[str, dict[str, dict]]) -> None:
+    """The citation graph as a page section, shown only when flag_citation_graph is on.
+    The graph itself is cached in render_connections, so reruns don't rebuild it."""
+    if not flag("citation_graph"):
+        return
+    st.subheader("Connections between your papers")
+    try:
+        render_connections(df, cells_by_paper)
+    except Exception as exc:  # noqa: BLE001 — one section must not break the tab
+        st.error(f"Connections view unavailable: {exc}")

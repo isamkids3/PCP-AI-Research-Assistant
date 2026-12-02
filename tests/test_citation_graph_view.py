@@ -1,24 +1,27 @@
-"""Tests for ui/citation_graph_view.py (Part 2, owner A). build_citation_graph and
-get_matrix_with_cells are mocked — no network, no database, no browser.
+"""Tests for ui/citation_graph_view.py (Part 2, owner A). build_citation_graph and the
+matrix are mocked — no network, no database, no browser. The page's JavaScript is
+checked in the browser (see the PR's verification notes); here we test the Python side:
+the payload, safe embedding and the Streamlit wiring."""
 
-These tests exercise the pure helpers (HTML generation, edge styling, stats line,
-empty state) plus the render() wiring with st.testing (AppTest would need a full
-Streamlit script run; instead we patch streamlit calls with recorders)."""
+from __future__ import annotations
 
+import json
+import re
 from unittest.mock import MagicMock, patch
 
+import pandas as pd
 import pytest
 
 import ui.citation_graph_view as view
 from features.citation_graph_schemas import CitationGraph, GraphEdge, GraphNode
 
 
-def make_graph(papers: int = 3) -> CitationGraph:
+def make_graph(papers: int = 3, title: str = "Paper one") -> CitationGraph:
     nodes = [
         GraphNode(
             id="p1",
             label="Paper one (2020)",
-            title="Paper one",
+            title=title,
             year=2020,
             kind="library",
             language="EN",
@@ -31,7 +34,6 @@ def make_graph(papers: int = 3) -> CitationGraph:
             year=2019,
             kind="unresolved",
             language="BM",
-            cited_by_count_in_library=0,
         ),
         GraphNode(
             id="W9",
@@ -50,105 +52,215 @@ def make_graph(papers: int = 3) -> CitationGraph:
         GraphEdge(source="p1", target="W9", kind="cites_missing", weight=1),
     ]
     return CitationGraph(
-        nodes=nodes[:papers] if papers < 3 else nodes,
+        nodes=nodes,
         edges=edges,
-        stats={
-            "papers": papers,
-            "direct_citations": 1,
-            "shared_links": 1,
-            "unresolved": 1,
-        },
+        stats={"papers": papers, "direct_citations": 1, "shared_links": 1, "unresolved": 1},
     )
+
+
+MATRIX = pd.DataFrame(
+    [{"Paper ID": "p1", "Title": "Paper one"}, {"Paper ID": "p2", "Title": "Thesis"}],
+    index=pd.RangeIndex(1, 3, name="No."),
+)
+CELLS = {"p1": {"aim": {"value": "To explore.", "verified": True, "page": 2}}}
 
 
 @pytest.fixture(autouse=True)
-def offline(monkeypatch):
-    """No database, no events, no matrix data in these tests."""
-    monkeypatch.setattr(view, "get_matrix_with_cells", lambda: (MagicMock(), {}))
-    monkeypatch.setattr("core.events.log_event", lambda *a, **k: None)
+def fresh_graph_cache():
+    """st.cache_data keeps graphs across calls: start every test empty."""
+    view._cached_graph.clear()
+    yield
+    view._cached_graph.clear()
 
 
-def test_html_includes_every_node_and_edge_kind_with_styles():
-    graph = make_graph()
-    html = view._build_network_html(graph, "year")
-    assert all(node.id in html for node in graph.nodes)  # every node present
-    # Edge kinds get the right styles: dashed for shared refs, colour hints present.
-    shared = view._edge_style(GraphEdge(source="a", target="b", kind="shared_refs", weight=3))
-    assert shared["dashes"] is not None and shared["width"] == 3
-    cites = view._edge_style(GraphEdge(source="a", target="b", kind="cites", weight=1))
-    assert cites["arrows"] == "to" and not cites.get("dashes")
-    cites_missing = view._edge_style(
-        GraphEdge(source="a", target="b", kind="cites_missing", weight=1)
-    )
-    assert cites_missing["arrows"] == "to" and cites_missing["color"] == view.MISSING
+def _payload_from_html(html: str) -> dict:
+    match = re.search(r"const DATA = (\{.*?\});\n", html, re.S)
+    assert match, "graph data not embedded"
+    return json.loads(match.group(1))
 
 
-def test_unresolved_and_missing_node_colours():
-    graph = make_graph()
-    # _node_colour buckets years across the library; set up a one-node library so
-    # the single year maps to the first palette colour (the accent).
-    one_node = make_graph(papers=1)
-    view._year_cache[:] = [n for n in one_node.nodes]
-    unresolved = next(n for n in graph.nodes if n.kind == "unresolved")
-    missing = next(n for n in graph.nodes if n.kind == "missing")
-    library = next(n for n in one_node.nodes if n.kind == "library")
-    assert view._node_colour(unresolved, "year")["color"] == view.UNRESOLVED
-    assert view._node_colour(missing, "year")["color"] == "rgba(0,0,0,0)"  # outline only
-    assert view._node_colour(library, "year")["color"] == view.ACCENT  # accent for her papers
-    view._year_cache[:] = []
+def test_payload_has_every_kind_and_matrix_numbers():
+    payload = view._graph_payload(make_graph(), {"p1": 1, "p2": 2})
+    assert {n["kind"] for n in payload["nodes"]} == {"library", "unresolved", "missing"}
+    assert {e["kind"] for e in payload["edges"]} == {"cites", "shared_refs", "cites_missing"}
+    numbers = {n["id"]: n["number"] for n in payload["nodes"]}
+    assert numbers == {"p1": 1, "p2": 2, "W9": None}
+    missing = next(n for n in payload["nodes"] if n["kind"] == "missing")
+    assert missing["cited_by"] == 2 and missing["doi"] == "10.1000/missing9"
 
 
-def test_stats_line_and_legend_text():
-    graph = make_graph()
-    line = view._stats_line(graph.stats)
-    assert "3 papers" in line and "1 direct citations" in line
-    assert "shared-reference links" in line and "not found in OpenAlex" in line
-    legend = view._legend()
-    assert "dashed grey line — shared references" in legend  # never colour alone
+def test_html_embeds_data_and_uses_no_pyvis_files():
+    html = view.build_graph_html(make_graph(), {"p1": 1})
+    assert view.DATA_PLACEHOLDER not in html
+    assert _payload_from_html(html)["nodes"][0]["number"] == 1
+    assert "lib/bindings/utils.js" not in html
+    assert "vis-network/9.1.2/" in html  # pinned version
 
 
-def test_node_size_grows_with_library_citations():
-    assert view._node_size(0) < view._node_size(3)
+def test_hostile_title_cannot_break_out_of_the_script():
+    evil = '</script><script>alert("x")</script><!--'
+    html = view.build_graph_html(make_graph(title=evil))
+    assert evil not in html
+    assert "<script>alert" not in html
+    # The template's own script tags are the only ones; the data stays intact as JSON.
+    assert html.count("</script>") == 2
+    assert any(n["title"] == evil for n in _payload_from_html(html)["nodes"])
+
+
+def test_render_uses_st_iframe_not_components():
+    import inspect
+
+    assert "streamlit.components" not in inspect.getsource(view)
+    with (
+        patch.object(view, "build_citation_graph", return_value=make_graph()) as build,
+        patch.object(view.st, "iframe") as iframe,
+        patch.object(view.st, "spinner"),
+        patch.object(view.st, "caption"),
+        patch.object(view, "_selected_paper_details"),
+        patch.object(view, "_missing_table"),
+        patch.object(view, "_list_view"),
+    ):
+        view.render_connections(MATRIX, CELLS)
+    build.assert_called_once_with(**view.SUPERSET)
+    html = iframe.call_args.args[0]
+    assert iframe.call_args.kwargs["height"] == view.GRAPH_HEIGHT_PX
+    assert _payload_from_html(html)["nodes"][0]["number"] == 1
 
 
 def test_empty_state_for_fewer_than_two_papers():
     shown = []
     with (
         patch.object(view, "build_citation_graph", return_value=make_graph(papers=1)),
-        patch.object(view, "_controls", return_value=(2, 2, "year")),
-        patch.object(
-            view.empty_state.__module__ + ".components." if False else "streamlit.markdown",
-            lambda *a, **k: None,
-        )
-        if False
-        else patch.object("ui.components.empty_state.__globals__", "st", MagicMock())
-        if False
-        else patch("streamlit.spinner"),
+        patch.object(view.st, "spinner"),
+        patch.object(view.st, "iframe") as iframe,
         patch.object(view, "empty_state", lambda *a, **k: shown.append(a)),
     ):
-        view.render_connections()
+        view.render_connections(MATRIX, CELLS)
     assert shown and "at least 2 papers" in shown[0][0]
+    iframe.assert_not_called()
 
 
-def test_build_error_is_caught():
-    def boom(*_a, **_k):
+def test_build_error_is_caught_and_shown():
+    def boom(**_kwargs):
         raise RuntimeError("graph failed")
 
+    errors = []
     with (
         patch.object(view, "build_citation_graph", side_effect=boom),
-        patch.object(view, "_controls", return_value=(2, 2, "year")),
-        pytest.raises(RuntimeError),
+        patch.object(view.st, "spinner"),
+        patch.object(view.st, "error", lambda msg: errors.append(msg)),
     ):
-        # build_citation_graph is documented never to raise; if it ever does, the
-        # tab-level try/except in tab_library.py catches it. Here we assert the
-        # contract: our own code path surfaces the error to that handler.
+        view.render_connections(MATRIX, CELLS)  # must not raise
+    assert errors and "graph failed" in errors[0]
+
+
+def test_matrix_numbers_follow_the_table():
+    assert view._matrix_numbers(MATRIX) == {"p1": 1, "p2": 2}
+    assert view._matrix_numbers(pd.DataFrame()) == {}
+
+
+def test_render_fetches_matrix_only_when_not_given():
+    fetch = MagicMock(return_value=(MATRIX, CELLS))
+    with (
+        patch.object(view, "get_matrix_with_cells", fetch),
+        patch.object(view, "build_citation_graph", return_value=make_graph(papers=1)),
+        patch.object(view.st, "spinner"),
+        patch.object(view, "empty_state"),
+    ):
+        view.render_connections(MATRIX, CELLS)
+        fetch.assert_not_called()
         view.render_connections()
+        fetch.assert_called_once()
 
 
-def test_legend_and_graph_render_for_real_graph():
+def _render_quietly(df=MATRIX):
+    with (
+        patch.object(view.st, "iframe"),
+        patch.object(view.st, "spinner"),
+        patch.object(view.st, "caption"),
+        patch.object(view, "_selected_paper_details"),
+        patch.object(view, "_missing_table"),
+        patch.object(view, "_list_view"),
+    ):
+        view.render_connections(df, CELLS)
+
+
+def test_reruns_with_the_same_library_reuse_the_cached_graph():
+    with patch.object(view, "build_citation_graph", return_value=make_graph()) as build:
+        _render_quietly()
+        _render_quietly()
+    assert build.call_count == 1
+
+
+def test_a_changed_library_rebuilds():
+    bigger = pd.concat(
+        [MATRIX, pd.DataFrame([{"Paper ID": "p3", "Title": "New paper"}], index=[3])]
+    )
+    with patch.object(view, "build_citation_graph", return_value=make_graph()) as build:
+        _render_quietly()
+        _render_quietly(bigger)
+    assert build.call_count == 2
+
+
+def test_accept_clears_the_graph_cache():
     graph = make_graph()
-    html = view._build_network_html(graph, "language")
-    assert "p1" in html
-    # With colour_by='language', the EN node gets the language tint.
-    en = next(n for n in graph.nodes if n.kind == "library")
-    assert view._node_colour(en, "language")["color"] == view.LANGUAGE_COLOURS["EN"]
+    with (
+        patch.object(view.st, "expander"),
+        patch.object(view.st, "markdown"),
+        patch.object(view.st, "button", return_value=True),
+        patch.object(view.st, "success"),
+        patch.object(view.st, "rerun"),
+        patch("features.citation_graph.accept_missing_paper") as accept,
+        patch.object(view._cached_graph, "clear") as clear,
+    ):
+        view._missing_table(graph)
+    accept.assert_called_once_with("W9", cited_by=2)
+    clear.assert_called_once()
+
+
+def test_library_tab_puts_connections_above_the_upload_section(monkeypatch):
+    import ui.tab_library as tab
+
+    order: list[str] = []
+    monkeypatch.setattr(tab, "flag", lambda name: True)
+    monkeypatch.setattr(tab, "output_language_code", lambda: "EN")
+    monkeypatch.setattr(tab, "get_matrix_with_cells", lambda: (MATRIX, CELLS))
+    monkeypatch.setattr(tab, "_upload_section", lambda language: order.append("upload"))
+    monkeypatch.setattr(tab, "_matrix_table", lambda *a: order.append("matrix"))
+    monkeypatch.setattr(tab, "_suggested_section", lambda: order.append("suggested"))
+    monkeypatch.setattr(tab, "_summary_section", lambda *a: order.append("summary"))
+    monkeypatch.setattr(tab, "render_connections", lambda *a: order.append("connections"))
+    slots: list[str] = []
+
+    class Slot:
+        def __init__(self):
+            self.name = ["summary_slot", "connections_slot"][len(slots)]
+            slots.append(self.name)
+
+        def __enter__(self):
+            order.append(f"enter:{self.name}")
+
+        def __exit__(self, *_a):
+            return False
+
+    monkeypatch.setattr(tab.st, "container", Slot)
+    monkeypatch.setattr(tab.st, "title", lambda *a, **k: None)
+    monkeypatch.setattr(tab.st, "subheader", lambda text: order.append(f"heading:{text}"))
+    tab.render()
+    # Slots are created in page order right under the title (summary, then connections)...
+    assert slots == ["summary_slot", "connections_slot"]
+    # ...and filled after the upload section ran, so new papers are included.
+    assert order.index("upload") < order.index("enter:connections_slot")
+    assert "heading:Connections between your papers" in order
+
+
+def test_flag_off_shows_no_connections_section(monkeypatch):
+    import ui.tab_library as tab
+
+    headings: list[str] = []
+    monkeypatch.setattr(tab, "flag", lambda name: False)
+    monkeypatch.setattr(tab.st, "subheader", lambda text: headings.append(text))
+    with patch.object(tab, "render_connections") as render:
+        tab._connections_section(MATRIX, CELLS)
+    render.assert_not_called()
+    assert headings == []

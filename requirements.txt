@@ -15,7 +15,3 @@ rapidfuzz==3.14.6
 rank_bm25==0.2.2
 pandas==3.1.2
 openpyxl==3.1.5
-# Connections graph view (interactive citation graph in the Library tab).
-# Verified to install cleanly alongside the pins above on Python 3.11 (team-approved
-# frozen-file change; pyvis 0.3.2 is the latest release).
-pyvis==0.3.2

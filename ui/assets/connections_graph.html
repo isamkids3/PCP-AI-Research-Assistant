@@ -1,0 +1,435 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Connections graph (ui/citation_graph_view.py fills the DATA placeholder with escaped JSON).
+     Plain HTML/CSS/JS on vis-network 9.1.2; light "reading room" palette, Obsidian-style
+     behaviour: hover lights up neighbours, labels fade when zoomed out, live physics. -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --ink: #1F1D1A; --muted: #5C574E; --teal: #0F5E5B; --canvas: #F4EFE5;
+    --card: #FAF7F0; --rule: #DDD5C5; --edge: #8F877A;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: transparent; color: var(--ink);
+    font-family: "Source Sans 3", system-ui, sans-serif; font-size: 13px; }
+  #wrap { position: relative; height: 100%; overflow: hidden; background: var(--canvas);
+    border: 1px solid var(--rule); border-radius: 10px; }
+  #graph { position: absolute; inset: 0; }
+  #graph:focus-visible { outline: 2px solid var(--teal); outline-offset: -3px; border-radius: 10px; }
+  .float { position: absolute; background: rgba(250, 247, 240, 0.95); border: 1px solid var(--rule);
+    border-radius: 8px; box-shadow: 0 1px 3px rgba(31, 29, 26, 0.08); }
+  .panel { top: 10px; right: 10px; width: 236px; max-height: calc(100% - 20px); overflow: auto; }
+  .panel summary { cursor: pointer; padding: 8px 12px; font-weight: 600; list-style: none;
+    display: flex; justify-content: space-between; align-items: center; }
+  .panel summary::-webkit-details-marker { display: none; }
+  .panel summary::after { content: "▾"; color: var(--muted); }
+  .panel:not([open]) summary::after { content: "▸"; }
+  .panel .body { padding: 0 12px 12px; border-top: 1px solid var(--rule); }
+  .group { margin-top: 10px; }
+  .group-title { color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: 0.04em;
+    text-transform: uppercase; margin-bottom: 4px; }
+  label { display: flex; gap: 6px; align-items: center; margin: 4px 0; cursor: pointer; }
+  label.stack { display: block; }
+  input[type="search"] { width: 100%; padding: 5px 8px; border: 1px solid var(--edge);
+    border-radius: 6px; background: var(--card); font: inherit; color: var(--ink); }
+  input[type="range"] { width: 100%; accent-color: var(--teal); }
+  input[type="checkbox"], input[type="radio"] { accent-color: var(--teal); margin: 0; }
+  output { font-weight: 600; }
+  .row { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+  button { font: inherit; padding: 4px 10px; border-radius: 6px; cursor: pointer;
+    border: 1px solid var(--edge); background: var(--card); color: var(--ink); }
+  button:hover { border-color: var(--teal); color: var(--teal); }
+  :focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
+  .legend { left: 10px; bottom: 10px; padding: 8px 10px; max-width: 60%; }
+  .legend ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; }
+  .legend li { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+  .legend svg { flex: none; }
+  .info { right: 10px; bottom: 10px; width: 260px; padding: 10px 12px; }
+  .info h3 { margin: 0 0 4px; font-size: 14px; line-height: 1.3; }
+  .info p { margin: 2px 0; color: var(--muted); }
+  .info a { color: var(--teal); }
+  .info .close { position: absolute; top: 4px; right: 6px; border: 0; background: none;
+    font-size: 16px; padding: 2px 6px; color: var(--muted); }
+  .notice { left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 10px 14px;
+    color: var(--muted); text-align: center; }
+  div.vis-tooltip { position: absolute; visibility: hidden; padding: 6px 9px; max-width: 280px;
+    white-space: normal; font-family: inherit; font-size: 12px; color: var(--ink);
+    background: var(--card); border: 1px solid var(--rule); border-radius: 6px;
+    box-shadow: 0 2px 6px rgba(31, 29, 26, 0.12); pointer-events: none; z-index: 5; }
+  @media (max-width: 600px) {
+    .panel { width: 200px; }
+    .legend { max-width: calc(100% - 20px); font-size: 11px; }
+    .info { left: 10px; right: 10px; width: auto; bottom: auto; top: 10px; }
+  }
+</style>
+</head>
+<body>
+<div id="wrap" role="group" aria-label="Citation graph of your papers">
+  <div id="graph" tabindex="0"
+       aria-label="Graph canvas. Drag to move, scroll or pinch to zoom, arrow keys to pan."></div>
+
+  <details class="panel float" id="panel" open>
+    <summary>Graph settings</summary>
+    <div class="body">
+      <div class="group">
+        <label class="stack" for="search">Find a paper</label>
+        <input id="search" type="search" placeholder="Type part of a title…" autocomplete="off">
+      </div>
+      <div class="group">
+        <div class="group-title">Show</div>
+        <label><input type="checkbox" id="showMissing" checked> Papers you're missing</label>
+        <label><input type="checkbox" id="showShared" checked> Shared-reference links</label>
+        <label class="stack" for="minShared">Shared references needed: <output id="minSharedOut">2</output></label>
+        <input type="range" id="minShared" min="1" max="5" step="1" value="2">
+        <label class="stack" for="minCited">Missing papers cited by at least: <output id="minCitedOut">2</output></label>
+        <input type="range" id="minCited" min="2" max="5" step="1" value="2">
+      </div>
+      <div class="group" role="radiogroup" aria-labelledby="colourTitle">
+        <div class="group-title" id="colourTitle">Colour your papers by</div>
+        <label><input type="radio" name="colourBy" value="year" checked> Year</label>
+        <label><input type="radio" name="colourBy" value="language"> Language</label>
+      </div>
+      <div class="group row">
+        <button type="button" id="fit">Fit to view</button>
+        <label><input type="checkbox" id="freeze"> Freeze</label>
+      </div>
+    </div>
+  </details>
+
+  <div class="legend float" id="legend" aria-label="Legend"></div>
+  <div class="info float" id="info" hidden role="region" aria-live="polite"></div>
+  <div class="notice float" id="notice" hidden></div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/vis-network/9.1.2/dist/vis-network.min.js"></script>
+<script>
+(function () {
+  "use strict";
+  const DATA = __GRAPH_DATA__;
+
+  const C = { ink: "#1F1D1A", muted: "#5C574E", teal: "#0F5E5B", canvas: "#F4EFE5",
+              edge: "#8F877A", ring: "#55514A", unresolved: "#ECE8E0" };
+  const YEAR_RAMP = ["#9CC3BD", "#6FA59E", "#3F857F", "#1C6A65", "#0B4744"]; // older -> newer
+  const LANGUAGE = { EN: { colour: "#0F5E5B", label: "English" },
+                     BM: { colour: "#3E6A8A", label: "Bahasa Melayu" } };
+  const OTHER = "#8F877A";
+  const FADE = 0.13;
+  const LABEL_ZOOM = 0.62; // below this zoom only focused labels are drawn
+  const BIG = DATA.nodes.length > 150;
+
+  const $ = (id) => document.getElementById(id);
+  const notice = (text) => { $("notice").textContent = text; $("notice").hidden = !text; };
+
+  if (!window.vis || !window.vis.Network) {
+    notice("The graph library could not load (are you offline?). The lists below the graph still work.");
+    return;
+  }
+
+  const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const animation = reduceMotion ? false : { duration: 450, easingFunction: "easeInOutQuad" };
+  if (window.innerWidth < 600) $("panel").open = false;
+
+  const state = { colourBy: "year", minShared: 2, minCited: 2, showMissing: true,
+                  showShared: true, frozen: false, focus: null, pinned: null, search: [],
+                  zoomedOut: false, userMoved: false };
+
+  const byId = new Map(DATA.nodes.map((n) => [n.id, n]));
+  const years = [...new Set(DATA.nodes.filter((n) => n.kind !== "missing" && n.year)
+    .map((n) => n.year))].sort((a, b) => a - b);
+
+  function rgba(hex, a) {
+    const v = parseInt(hex.slice(1), 16);
+    return `rgba(${(v >> 16) & 255},${(v >> 8) & 255},${v & 255},${a})`;
+  }
+  function yearColour(year) {
+    if (!year || !years.length) return OTHER;
+    const steps = YEAR_RAMP.length - 1;
+    const i = years.length === 1 ? steps : Math.round(years.indexOf(year) * steps / (years.length - 1));
+    return YEAR_RAMP[Math.max(0, i)];
+  }
+  function paperColour(n) {
+    if (state.colourBy === "language") {
+      const lang = LANGUAGE[(n.language || "").toUpperCase()];
+      return lang ? lang.colour : OTHER;
+    }
+    return yearColour(n.year);
+  }
+  function nodeSize(n) { return 7 + 4.5 * Math.sqrt(n.cited_by || 0); }
+
+  function tooltip(n) {
+    const el = document.createElement("div");
+    const strong = document.createElement("strong");
+    strong.textContent = n.title || n.label;
+    el.appendChild(strong);
+    const meta = document.createElement("div");
+    const bits = [];
+    if (n.number) bits.push(`No. ${n.number} in your matrix`);
+    if (n.year) bits.push(String(n.year));
+    if (n.kind === "missing") bits.push(`cited by ${n.cited_by} of your papers`);
+    if (n.kind === "unresolved") bits.push("not found in OpenAlex");
+    meta.textContent = bits.join(" · ");
+    el.appendChild(meta);
+    return el;
+  }
+
+  // --- Visibility (filters) -------------------------------------------------
+  function nodeVisible(n) {
+    if (n.kind !== "missing") return true;
+    return state.showMissing && n.cited_by >= state.minCited;
+  }
+  function edgeVisible(e) {
+    if (!nodeVisible(byId.get(e.source)) || !nodeVisible(byId.get(e.target))) return false;
+    if (e.kind === "shared_refs") return state.showShared && e.weight >= state.minShared;
+    return true;
+  }
+
+  // --- Styling ----------------------------------------------------------------
+  // The paper being hovered or clicked; with none, search matches are highlighted instead.
+  function anchor() { return state.pinned || state.focus; }
+
+  function focusSet() {
+    const a = anchor();
+    if (a) return new Set([a, ...network.getConnectedNodes(a)]);
+    return state.search.length ? new Set(state.search) : null;
+  }
+
+  function styleNode(n, focus, withTooltip) {
+    const dim = focus && !focus.has(n.id);
+    const a = dim ? FADE : 1;
+    const showLabel = !dim && (!state.zoomedOut || (focus && focus.has(n.id)));
+    const secondary = n.kind === "missing" && !(focus && focus.has(n.id)); // quieter labels
+    const font = { face: "Source Sans 3, system-ui, sans-serif", size: secondary ? 11 : 12,
+                   color: showLabel ? rgba(secondary ? C.muted : C.ink, a) : "rgba(0,0,0,0)",
+                   strokeWidth: showLabel ? 3 : 0, strokeColor: rgba(C.canvas, 0.9), vadjust: 1 };
+    const base = { id: n.id, hidden: !nodeVisible(n), physics: nodeVisible(n), font,
+                   size: nodeSize(n), label: n.label, shape: "dot" };
+    if (withTooltip) base.title = tooltip(n); // built once; restyles keep it
+    if (n.kind === "missing") {
+      return Object.assign(base, { borderWidth: 1.6, shapeProperties: { borderDashes: false },
+        color: { background: rgba(C.canvas, a), border: rgba(C.ring, a),
+                 highlight: { background: C.canvas, border: C.ink },
+                 hover: { background: C.canvas, border: C.ink } } });
+    }
+    if (n.kind === "unresolved") {
+      return Object.assign(base, { borderWidth: 1.6, shapeProperties: { borderDashes: [3, 3] },
+        color: { background: rgba(C.unresolved, a), border: rgba(C.ring, a),
+                 highlight: { background: C.unresolved, border: C.ink },
+                 hover: { background: C.unresolved, border: C.ink } } });
+    }
+    const col = paperColour(n);
+    return Object.assign(base, { borderWidth: 1, shapeProperties: { borderDashes: false },
+      color: { background: rgba(col, a), border: rgba(col, a),
+               highlight: { background: col, border: C.ink }, hover: { background: col, border: C.ink } } });
+  }
+
+  function styleEdge(e, index, focus) {
+    const a = anchor();
+    const lit = Boolean(focus) && (a ? e.source === a || e.target === a
+                                     : focus.has(e.source) && focus.has(e.target));
+    const dim = Boolean(focus) && !lit;
+    const base = { id: index, from: e.source, to: e.target, hidden: !edgeVisible(e),
+                   smooth: { enabled: true, type: "continuous", roundness: 0.2 } };
+    if (e.kind === "shared_refs") {
+      return Object.assign(base, { dashes: [4, 4], arrows: { to: { enabled: false } },
+        width: 0.6 + 0.35 * Math.min(e.weight, 6),
+        color: { color: lit ? rgba(C.teal, 0.85) : rgba(C.edge, dim ? 0.06 : 0.5), inherit: false },
+        title: `${e.weight} shared reference${e.weight === 1 ? "" : "s"}` });
+    }
+    const toMissing = e.kind === "cites_missing";
+    return Object.assign(base, { dashes: false, width: lit ? 1.6 : 0.9,
+      arrows: { to: { enabled: true, scaleFactor: 0.42 } },
+      color: { color: lit ? rgba(C.teal, 0.9)
+               : rgba(toMissing ? C.edge : C.teal, dim ? 0.06 : toMissing ? 0.4 : 0.55), inherit: false },
+      title: toMissing ? "cites a paper you're missing" : "direct citation" });
+  }
+
+  // Push only the items whose style changed: hovering a paper in a dense library then
+  // touches a few dozen items instead of thousands.
+  const lastStyle = { nodes: new Map(), edges: new Map() };
+  function changed(kind, items) {
+    const out = [];
+    for (const item of items) {
+      const key = JSON.stringify(item);
+      if (lastStyle[kind].get(item.id) !== key) { lastStyle[kind].set(item.id, key); out.push(item); }
+    }
+    return out;
+  }
+
+  let frame = 0;
+  function applyStyles() {
+    const focus = focusSet();
+    const nodeUpdates = changed("nodes", DATA.nodes.map((n) => styleNode(n, focus)));
+    const edgeUpdates = changed("edges", DATA.edges.map((e, i) => styleEdge(e, i, focus)));
+    if (nodeUpdates.length) nodes.update(nodeUpdates);
+    if (edgeUpdates.length) edges.update(edgeUpdates);
+  }
+  function restyle() {
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      applyStyles();
+      const visibleNodes = DATA.nodes.filter(nodeVisible).length;
+      const visibleEdges = DATA.edges.filter(edgeVisible).length;
+      notice(visibleNodes < 2 || visibleEdges === 0 ? "No connections match these settings." : "");
+      renderLegend();
+    });
+  }
+
+  // --- Legend -------------------------------------------------------------------
+  function dot(fill, stroke, dashed) {
+    return `<svg width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="5" fill="${fill}"
+      stroke="${stroke}" stroke-width="1.5"${dashed ? ' stroke-dasharray="2 2"' : ""}/></svg>`;
+  }
+  function line(colour, dashed, arrow) {
+    return `<svg width="22" height="10" aria-hidden="true"><line x1="1" y1="5" x2="${arrow ? 16 : 21}" y2="5"
+      stroke="${colour}" stroke-width="1.5"${dashed ? ' stroke-dasharray="3 3"' : ""}/>${arrow
+      ? `<path d="M15 2 L21 5 L15 8 Z" fill="${colour}"/>` : ""}</svg>`;
+  }
+  function item(icon, text) {
+    const li = document.createElement("li");
+    li.innerHTML = icon; // icons are built from constants above, never from data
+    li.appendChild(document.createTextNode(text));
+    return li;
+  }
+  function renderLegend() {
+    const ul = document.createElement("ul");
+    if (state.colourBy === "language") {
+      for (const key of Object.keys(LANGUAGE)) ul.appendChild(item(dot(LANGUAGE[key].colour, LANGUAGE[key].colour), LANGUAGE[key].label));
+      ul.appendChild(item(dot(OTHER, OTHER), "Other language"));
+    } else if (years.length) {
+      ul.appendChild(item(dot(yearColour(years[0]), yearColour(years[0])), `Your papers, ${years[0]}`));
+      if (years.length > 1) {
+        const last = years[years.length - 1];
+        ul.appendChild(item(dot(yearColour(last), yearColour(last)), `→ ${last}`));
+      }
+    }
+    ul.appendChild(item(dot(C.canvas, C.ring), "Paper you're missing"));
+    ul.appendChild(item(dot(C.unresolved, C.ring, true), "Not found in OpenAlex"));
+    ul.appendChild(item(line(C.teal, false, true), "Cites"));
+    ul.appendChild(item(line(C.edge, true, false), "Shared references"));
+    $("legend").replaceChildren(ul);
+  }
+
+  // --- Info card (click) -------------------------------------------------------
+  function safeUrl(url) { return /^https:\/\//i.test(url || "") ? url : null; }
+  function showInfo(id) {
+    const n = byId.get(id);
+    const card = $("info");
+    if (!n) { card.hidden = true; return; }
+    card.replaceChildren();
+    const close = document.createElement("button");
+    close.className = "close"; close.type = "button"; close.setAttribute("aria-label", "Close");
+    close.textContent = "×";
+    close.onclick = () => { network.unselectAll(); state.pinned = null; card.hidden = true; restyle(); };
+    const h = document.createElement("h3"); h.textContent = n.title || n.label;
+    const kind = document.createElement("p");
+    kind.textContent = n.kind === "missing" ? `Not in your library — cited by ${n.cited_by} of your papers`
+      : n.kind === "unresolved" ? "Your paper — not found in OpenAlex"
+      : `Your paper${n.number ? ` · No. ${n.number} in the matrix` : ""}`;
+    const meta = document.createElement("p");
+    meta.textContent = [n.year || "n.d.", n.cited_by && n.kind !== "missing"
+      ? `cited by ${n.cited_by} of your papers` : ""].filter(Boolean).join(" · ");
+    card.append(close, h, kind, meta);
+    const links = document.createElement("p");
+    const doi = n.doi ? safeUrl(`https://doi.org/${n.doi}`) : null;
+    for (const [href, text] of [[doi, "DOI"], [safeUrl(n.oa_url), "Read online"]]) {
+      if (!href) continue;
+      const a = document.createElement("a");
+      a.href = href; a.textContent = text; a.target = "_blank"; a.rel = "noopener noreferrer";
+      if (links.childNodes.length) links.append(" · ");
+      links.append(a);
+    }
+    if (links.childNodes.length) card.append(links);
+    card.hidden = false;
+  }
+
+  // --- Network -----------------------------------------------------------------
+  const nodes = new vis.DataSet(DATA.nodes.map((n) => styleNode(n, null, true)));
+  const edges = new vis.DataSet(DATA.edges.map((e, i) => styleEdge(e, i, null)));
+  const options = {
+    autoResize: true,
+    layout: { improvedLayout: !BIG, randomSeed: 7 },
+    interaction: { hover: true, tooltipDelay: 160, hideEdgesOnDrag: BIG, zoomSpeed: 0.7,
+                   keyboard: { enabled: true, bindToWindow: false }, multiselect: false },
+    physics: {
+      enabled: true,
+      solver: BIG ? "barnesHut" : "forceAtlas2Based",
+      forceAtlas2Based: { gravitationalConstant: -38, centralGravity: 0.012, springLength: 95,
+                          springConstant: 0.07, damping: 0.55, avoidOverlap: 0.4 },
+      barnesHut: { gravitationalConstant: -3500, springLength: 110, springConstant: 0.04,
+                   damping: 0.5, avoidOverlap: 0.2 },
+      maxVelocity: 30, minVelocity: 0.6, timestep: 0.4,
+      stabilization: { enabled: true, iterations: BIG ? 150 : 250, updateInterval: 50, fit: true },
+    },
+    edges: { selectionWidth: 0, hoverWidth: 0 },
+  };
+  const network = new vis.Network($("graph"), { nodes, edges }, options);
+
+  // Fit to the part of the canvas the settings panel doesn't cover.
+  function fitView(animate) {
+    network.fit({ animation: false });
+    const panel = $("panel");
+    const wide = $("wrap").clientWidth >= 600;
+    const shift = panel.open && wide ? (panel.offsetWidth + 20) / 2 : 0;
+    const scale = network.getScale() * 0.92;
+    network.moveTo({ position: network.getViewPosition(), scale,
+                     offset: { x: -shift, y: 0 }, animation: animate ? animation : false });
+    const out = scale < LABEL_ZOOM; // a big library fits zoomed out: start with labels faded
+    if (out !== state.zoomedOut) { state.zoomedOut = out; restyle(); }
+  }
+
+  network.once("stabilizationIterationsDone", () => fitView(true));
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => network.redraw());
+  $("panel").addEventListener("toggle", () => { if (!state.userMoved) fitView(true); });
+  network.on("hoverNode", (p) => { state.focus = p.node; restyle(); });
+  network.on("blurNode", () => { state.focus = null; restyle(); });
+  network.on("selectNode", (p) => { state.pinned = p.nodes[0]; showInfo(state.pinned); restyle(); });
+  network.on("deselectNode", () => { state.pinned = null; $("info").hidden = true; restyle(); });
+  network.on("dragStart", () => { state.userMoved = true; });
+  network.on("zoom", () => {
+    state.userMoved = true;
+    const out = network.getScale() < LABEL_ZOOM;
+    if (out !== state.zoomedOut) { state.zoomedOut = out; restyle(); }
+  });
+  new ResizeObserver(() => { network.redraw(); if (!state.userMoved) fitView(false); }).observe($("wrap"));
+
+  // --- Panel -------------------------------------------------------------------
+  const bindRange = (id, key) => $(id).addEventListener("input", (ev) => {
+    state[key] = Number(ev.target.value); $(id + "Out").textContent = ev.target.value; restyle();
+  });
+  bindRange("minShared", "minShared");
+  bindRange("minCited", "minCited");
+  $("showMissing").addEventListener("change", (ev) => { state.showMissing = ev.target.checked; restyle(); });
+  $("showShared").addEventListener("change", (ev) => { state.showShared = ev.target.checked; restyle(); });
+  for (const radio of document.querySelectorAll('input[name="colourBy"]')) {
+    radio.addEventListener("change", (ev) => { state.colourBy = ev.target.value; restyle(); });
+  }
+  $("fit").addEventListener("click", () => { state.userMoved = false; fitView(true); });
+  $("freeze").addEventListener("change", (ev) => {
+    state.frozen = ev.target.checked; network.setOptions({ physics: { enabled: !state.frozen } });
+  });
+  $("search").addEventListener("input", (ev) => {
+    const q = ev.target.value.trim().toLowerCase();
+    state.search = q.length < 2 ? [] : DATA.nodes
+      .filter((n) => nodeVisible(n) && `${n.label} ${n.title}`.toLowerCase().includes(q)).map((n) => n.id);
+    restyle();
+  });
+  $("search").addEventListener("keydown", (ev) => {
+    if (ev.key !== "Enter" || !state.search.length) return;
+    const id = state.search[0];
+    network.selectNodes([id]); state.pinned = id; showInfo(id);
+    network.focus(id, { scale: 1.3, animation }); restyle();
+  });
+
+  renderLegend();
+  restyle();
+  window.__connections = { network, state, applyStyles }; // for debugging and browser checks
+})();
+</script>
+</body>
+</html>

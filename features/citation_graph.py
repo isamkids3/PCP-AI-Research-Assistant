@@ -108,6 +108,15 @@ def _cache_fingerprint(paper_ids: list[str], **params) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
+def _paper_keys(papers: list[dict]) -> list[str]:
+    """Per-paper cache identity: id + DOI + title, so editing a paper refreshes the graph."""
+    return [f"{p['id']}:{p.get('doi') or ''}:{p.get('title') or ''}" for p in papers]
+
+
+def _graph_cache_key(papers: list[dict], **params) -> str:
+    return "citation_graph:graph:" + _cache_fingerprint(_paper_keys(papers), **params)
+
+
 def _reference_ids(work: dict) -> set[str]:
     """Bare W... ids from a work's referenced_works list."""
     return {ref.rsplit("/", 1)[-1] for ref in work.get("referenced_works") or [] if ref}
@@ -120,12 +129,43 @@ def build_citation_graph(
 
     min_shared: shared refs needed for a dashed shared-reference link.
     min_cited_by: of her papers needed for a missing paper to count as 'key'.
-    max_missing: how many missing key papers to keep (top by count)."""
+    max_missing: how many missing key papers to keep (top by count).
+
+    A built graph is cached (keyed by the library's ids/DOIs/titles + parameters):
+    a cache hit makes no OpenAlex calls and logs no event."""
     try:
         papers = _library_papers()
     except Exception:
         papers = []
 
+    params = {"min_shared": min_shared, "min_cited_by": min_cited_by, "max_missing": max_missing}
+    cache_key = _graph_cache_key(papers, **params)
+    cached = cache_get_json(cache_key)
+    if cached:
+        try:
+            return CitationGraph.model_validate(cached)
+        except Exception:  # noqa: BLE001 — stale/damaged entry: rebuild below
+            pass
+
+    graph = _build_fresh(papers, min_shared, min_cited_by, max_missing)
+    try:
+        cache_set_json(cache_key, graph.model_dump())
+    except Exception:  # noqa: BLE001 — caching is best effort
+        pass
+
+    from core.events import log_event
+
+    try:
+        log_event("graph_built", dict(graph.stats))  # only when actually built
+    except Exception:  # noqa: BLE001
+        pass
+    return graph
+
+
+def _build_fresh(
+    papers: list[dict], min_shared: int, min_cited_by: int, max_missing: int
+) -> CitationGraph:
+    """Build the graph from OpenAlex data (the uncached path of build_citation_graph)."""
     nodes: list[GraphNode] = []
     edges: list[GraphEdge] = []
     unresolved_count = 0
@@ -236,7 +276,7 @@ def build_citation_graph(
                 kind="missing",
                 language=None,
                 cited_by_count_in_library=counts[wid],
-                doi=(work.get("doi") or None) and work.get("doi").removeprefix("https://doi.org/"),
+                doi=openalex.to_simple(work)["doi"],
                 oa_url=(work.get("open_access") or {}).get("oa_url"),
             )
         )
@@ -251,7 +291,7 @@ def build_citation_graph(
     for node in nodes:
         node.cited_by_count_in_library = cited_in_library[node.id]
 
-    graph = CitationGraph(
+    return CitationGraph(
         nodes=nodes,
         edges=edges,
         stats={
@@ -262,29 +302,6 @@ def build_citation_graph(
         },
     )
 
-    # Cache the built graph (keyed by library + parameters).
-    try:
-        cache_set_json(
-            "citation_graph:graph:"
-            + _cache_fingerprint(
-                [p["id"] for p in papers],
-                min_shared=min_shared,
-                min_cited_by=min_cited_by,
-                max_missing=max_missing,
-            ),
-            graph.model_dump(),
-        )
-    except Exception:
-        pass
-
-    from core.events import log_event
-
-    try:
-        log_event("graph_built", dict(graph.stats))
-    except Exception:
-        pass
-    return graph
-
 
 def _library_papers() -> list[dict]:
     """Active uploaded + accepted papers (the Library tab's notion of 'her papers')."""
@@ -294,20 +311,24 @@ def _library_papers() -> list[dict]:
     ]
 
 
-def accept_missing_paper(work_id: str) -> str:
+def accept_missing_paper(work_id: str, cited_by: int | None = None) -> str:
     """Accept a missing key paper as a suggestion. Reuses the same save path as
     Discover (papers row with source='suggested', status='accepted') so the row
     shows up in the Library tab's 'Suggested — no PDF yet' section.
 
+    `cited_by` is how many of her papers cite it, when the caller already knows (the
+    graph does); otherwise it is counted from OpenAlex. The DOI is stored bare
+    ("10.x/y"), like every other papers row, so duplicate checks match.
+
     Returns the new paper id (or the existing id if it was already in the library).
     Raises db.DBError on a database failure — the UI turns that into st.error."""
     work = openalex.get_work(work_id)
+    simple = openalex.to_simple(work or {})
     candidate = {
-        "title": (work or {}).get("title"),
-        "year": (work or {}).get("publication_year"),
-        "doi": ((work or {}).get("doi") or None),
+        "title": simple["title"],
+        "year": simple["year"],
+        "doi": simple["doi"],
         "openalex_id": work_id,
-        "reason": None,  # filled in by the caller's context below
     }
 
     # Same dedup + insert path as ui/tab_discover._save_decision: never insert a
@@ -316,7 +337,7 @@ def accept_missing_paper(work_id: str) -> str:
     if existing is not None:
         return str(existing["id"])
 
-    count = _citing_count_for(work_id)
+    count = cited_by if cited_by is not None else _citing_count_for(work_id)
     paper_id = db.insert_paper(
         {
             "title": candidate["title"],
