@@ -198,3 +198,62 @@ def test_graph_cached_with_paper_fingerprint():
         cg.build_citation_graph(min_shared=2, min_cited_by=2)
     assert any("citation_graph:graph:" in key for key in cache_writes)
     assert any("citation_graph:resolution:" in key for key in cache_writes)
+
+
+def test_cache_hit_returns_cached_graph_without_openalex_or_event(monkeypatch):
+    fresh = cg.build_citation_graph()
+    events = []
+
+    def no_openalex(*_a, **_k):
+        raise AssertionError("OpenAlex must not be called on a cache hit")
+
+    monkeypatch.setattr(cg, "cache_get_json", lambda key: fresh.model_dump())
+    monkeypatch.setattr(cg.openalex, "get_work", no_openalex)
+    monkeypatch.setattr(cg.openalex, "search_works", no_openalex)
+    monkeypatch.setattr("core.events.log_event", lambda *a, **k: events.append(a))
+    cached = cg.build_citation_graph()
+    assert cached == fresh
+    assert events == []
+
+
+def test_fresh_build_logs_graph_built_once(monkeypatch):
+    events = []
+    monkeypatch.setattr("core.events.log_event", lambda t, d: events.append(t))
+    cg.build_citation_graph()
+    assert events == ["graph_built"]
+
+
+def test_graph_cache_key_changes_when_a_paper_changes():
+    key = cg._graph_cache_key(PAPERS, min_shared=1)
+    edited = [dict(PAPERS[0], title="A new title")] + PAPERS[1:]
+    assert cg._graph_cache_key(edited, min_shared=1) != key
+    assert cg._graph_cache_key(PAPERS, min_shared=2) != key
+
+
+def test_superset_build_keeps_single_shared_reference_links():
+    graph = cg.build_citation_graph(min_shared=1, min_cited_by=2)
+    weights = sorted(e.weight for e in graph.edges if e.kind == "shared_refs")
+    assert weights and min(weights) >= 1
+    assert len(weights) >= len(
+        [e for e in cg.build_citation_graph(min_shared=2).edges if e.kind == "shared_refs"]
+    )
+
+
+def test_accept_stores_bare_doi_and_uses_given_count():
+    inserted = {}
+
+    def fake_insert(row: dict) -> str:
+        inserted.update(row)
+        return "new-id"
+
+    def no_count(_work_id):
+        raise AssertionError("count must not be recomputed when cited_by is given")
+
+    with (
+        patch.object(cg.db, "insert_paper", side_effect=fake_insert),
+        patch.object(cg.db, "list_papers", lambda: []),
+        patch.object(cg, "_citing_count_for", no_count),
+    ):
+        cg.accept_missing_paper("W10", cited_by=3)
+    assert inserted["doi"] == "10.1000/missing10"  # bare, like every other papers row
+    assert inserted["suggestion_reason"] == "Cited by 3 of your papers"
