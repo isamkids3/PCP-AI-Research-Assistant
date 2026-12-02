@@ -54,6 +54,21 @@ h1, h2, h3 { letter-spacing: -0.01em; }
 .rr-note { padding: 0.5rem 0.85rem; margin: 0.25rem 0 0.75rem; color: var(--rr-muted);
   border-left: 3px solid var(--rr-teal); background: var(--rr-vellum);
   border-radius: 0 0.375rem 0.375rem 0; font-size: 0.925em; }
+/* Password page (ui/login.py): st-key-* classes come from st.container(key=...) */
+.st-key-rr-login { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  width: min(26rem, calc(100vw - 2rem)); }
+@media (max-height: 560px) { .st-key-rr-login { position: static; transform: none;
+  margin: 1rem auto; } }
+.st-key-rr-login-card { padding: 2rem; background: #FFFDF8;
+  box-shadow: 0 1px 2px rgba(31, 29, 26, 0.04), 0 8px 24px rgba(31, 29, 26, 0.06); }
+.st-key-rr-login [data-testid="stCaptionContainer"] { text-align: center; line-height: 1;
+  padding-bottom: 0.125rem; } /* matches the gap above the eyebrow: equal top/bottom space */
+.rr-login-head { margin-bottom: 1.25rem; padding-bottom: 1rem;
+  border-bottom: 1px solid var(--rr-rule); }
+.rr-login-eyebrow { margin: 0; color: var(--rr-teal); font-size: 0.75rem; font-weight: 600;
+  letter-spacing: 0.12em; text-transform: uppercase; line-height: 1; }
+.rr-login-head h1.rr-login-title { margin: 0.5rem 0 0.4rem; padding: 0; font-size: 2rem; }
+.rr-login-sub { margin: 0; color: var(--rr-muted); line-height: 1.5; }
 """
 
 

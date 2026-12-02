@@ -1,16 +1,16 @@
 """PhD Research Assistant — Streamlit app (Owner: Person D, FROZEN after Step 0).
 
-Password gate, sidebar with language setting, and one tab per feature. A tab is
-shown only if flag("tab_<name>") is true, so unfinished tabs stay hidden — owners
-switch their tab on by setting flag_tab_<name> = 'true' in the settings table.
+Password page (ui/login.py), sidebar with language setting and Exit, and one tab
+per feature. A tab is shown only if flag("tab_<name>") is true, so unfinished tabs
+stay hidden — owners switch their tab on by setting flag_tab_<name> = 'true' in the
+settings table.
 Never change this file during the build day."""
-
-import hmac
-import time
 
 import streamlit as st
 
 import core.settings as settings
+from ui.login import check_password, exit_app
+from ui.style import apply_style
 from ui.tab_ask import render as render_ask
 from ui.tab_discover import render as render_discover
 from ui.tab_feedback import render as render_feedback
@@ -18,40 +18,6 @@ from ui.tab_library import render as render_library
 from ui.tab_references import render as render_references
 from ui.tab_settings import render as render_settings
 from ui.tab_usage import render as render_usage
-
-MAX_PASSWORD_ATTEMPTS = 5
-LOCKOUT_SECONDS = 30
-
-
-def check_password() -> bool:
-    """Password gate using st.secrets['APP_PASSWORD']; auth state in session.
-
-    Constant-time comparison, and after MAX_PASSWORD_ATTEMPTS wrong tries the
-    session is locked for LOCKOUT_SECONDS."""
-    if st.session_state.get("authenticated"):
-        return True
-    locked_until = st.session_state.get("password_locked_until", 0.0)
-    if time.time() < locked_until:
-        st.error(f"Too many attempts. Try again in {int(locked_until - time.time()) + 1} s.")
-        return False
-    password = st.text_input("Password", type="password")
-    if password:
-        try:
-            expected = str(st.secrets["APP_PASSWORD"])
-        except (KeyError, FileNotFoundError):
-            st.error("APP_PASSWORD is not set in secrets.")
-            return False
-        if hmac.compare_digest(password.encode("utf-8"), expected.encode("utf-8")):
-            st.session_state["authenticated"] = True
-            st.session_state.pop("password_attempts", None)
-            st.rerun()
-        attempts = st.session_state.get("password_attempts", 0) + 1
-        st.session_state["password_attempts"] = attempts
-        if attempts >= MAX_PASSWORD_ATTEMPTS:
-            st.session_state["password_attempts"] = 0
-            st.session_state["password_locked_until"] = time.time() + LOCKOUT_SECONDS
-        st.error("Wrong password.")
-    return False
 
 
 def _save_sidebar_language() -> None:
@@ -63,8 +29,13 @@ def _save_sidebar_language() -> None:
 
 
 def main() -> None:
-    st.set_page_config(page_title="PhD Research Assistant", layout="wide")
-    if not check_password():
+    st.set_page_config(
+        page_title="PhD Research Assistant",
+        page_icon=":material/local_library:",
+        layout="wide",
+    )
+    apply_style()  # app-wide CSS (ui/style.py), the password page included
+    if not check_password():  # the password page (ui/login.py)
         st.stop()
 
     # Global language setting (EN/BM) in the sidebar.
@@ -78,6 +49,8 @@ def main() -> None:
         key="sidebar_language",
         on_change=_save_sidebar_language,
     )
+    st.sidebar.divider()
+    st.sidebar.button("Exit", on_click=exit_app, icon=":material/logout:")
 
     tabs = [
         ("library", "Library & Matrix", render_library),
