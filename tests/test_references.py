@@ -615,3 +615,79 @@ def test_parse_references_count_mismatch_falls_back_to_raw():
     assert [p.raw for p in parsed] == entries
     assert all(p.title is None for p in parsed)  # raw-only, never misaligned
     assert parsed[0].doi == "10.1234/abc"
+
+
+# ---------------------------------------------------------------------------
+# NUMERIC style: [n] citations cross-checked against the numbered list
+# ---------------------------------------------------------------------------
+
+
+def test_numeric_ignores_years_and_absurd_ranges():
+    from features.references import find_intext_numeric
+
+    assert find_intext_numeric("as in [2019] and [1-5000], see [4]") == {4}
+    assert find_intext_numeric("[0] and [1000]") == set()
+
+
+def test_reference_numbers_use_labels_or_position():
+    from features.references import reference_numbers
+
+    labelled = ["[1] Smith, A.", "(2) Lee, B.", "3. Tan, C.", "4) Ali, D."]
+    assert reference_numbers(labelled) == [1, 2, 3, 4]
+    # Word's automatic numbering isn't in the text: position is the number.
+    assert reference_numbers(["Smith, A.", "Lee, B."]) == [1, 2]
+    # A year-looking start is not a label.
+    assert reference_numbers(["2019. Annual report."]) == [1]
+
+
+def test_compare_numeric_finds_both_directions():
+    from features.references import compare_numeric
+
+    missing, uncited = compare_numeric({1, 3, 7}, [1, 2, 3])
+    assert missing == [7]
+    assert uncited == [1]  # index of entry number 2
+
+
+def test_pipeline_numeric_style_cross_checks_bracket_numbers():
+    docx_bytes = _make_docx(
+        [
+            "Earlier work [1] and later studies [3, 5] agree; see also [2019].",
+            "References",
+            "[1] Smith, A. (2019). A Study of Things.",
+            "[2] Lee, B. (1999). Uncited Work.",
+            "[3] Tan, C. (2021). Cited Work.",
+        ]
+    )
+    with (
+        patch(
+            "features.references.parse_all_references",
+            side_effect=lambda entries: [ParsedRef(raw=e) for e in entries],
+        ),
+        patch("features.references.lookup_reference", return_value=(None, 0.0)),
+        patch("features.ref_repair_agent.repair_reference", side_effect=RuntimeError("off")),
+    ):
+        report = check_document(docx_bytes, citation_style="NUMERIC")
+
+    missing = [row["raw"] for row in report["intext_missing_from_list"]]
+    uncited = [row["raw"] for row in report["list_not_cited"]]
+    assert missing == ["[5]"]  # cited but not in the list; [2019] is not a citation
+    assert uncited == ["[2] Lee, B. (1999). Uncited Work."]
+    assert "Reference [2] is never cited" in report["list_not_cited"][0]["issue"]
+    assert report["format"] == []  # APA format checks don't apply to NUMERIC
+
+
+def test_pipeline_apa_style_unchanged_for_numeric_text():
+    """APA mode must not start reading [n] numbers as citations."""
+    docx_bytes = _make_docx(["As shown [1].", "References", "Smith, A. (2019). Thing."])
+    with (
+        patch(
+            "features.references.parse_all_references",
+            side_effect=lambda entries: [
+                ParsedRef(raw=e, first_author_surname="Smith", year="2019") for e in entries
+            ],
+        ),
+        patch("features.references.lookup_reference", return_value=(None, 0.0)),
+        patch("features.ref_repair_agent.repair_reference", side_effect=RuntimeError("off")),
+    ):
+        report = check_document(docx_bytes, citation_style="APA7")
+    assert report["intext_missing_from_list"] == []

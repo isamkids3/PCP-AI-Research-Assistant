@@ -91,8 +91,15 @@ def find_intext_apa(body_text: str) -> list[CitationKey]:
     return keys
 
 
+# Bracketed numbers at or above this are not citation numbers (e.g. a year "[2019]").
+MAX_CITATION_NUMBER = 999
+
+
 def find_intext_numeric(body_text: str) -> set[int]:
-    """Find numeric citations [1], [1, 3], [2–5] and [2-5]; ranges are expanded."""
+    """Find numeric citations [1], [1, 3], [2–5] and [2-5]; ranges are expanded.
+
+    Numbers above MAX_CITATION_NUMBER (years like [2019]) and ranges reaching past it
+    are ignored, so they are never reported as missing references."""
     found: set[int] = set()
     for group in re.findall(r"\[([\d,\s\-–]+)\]", body_text):
         for part in group.split(","):
@@ -102,10 +109,38 @@ def find_intext_numeric(body_text: str) -> set[int]:
             range_match = re.match(r"^(\d+)\s*[-–]\s*(\d+)$", part)
             if range_match:
                 lo, hi = int(range_match.group(1)), int(range_match.group(2))
-                found.update(range(lo, hi + 1))
-            elif part.isdigit():
+                if 1 <= lo <= hi <= MAX_CITATION_NUMBER:
+                    found.update(range(lo, hi + 1))
+            elif part.isdigit() and 1 <= int(part) <= MAX_CITATION_NUMBER:
                 found.add(int(part))
     return found
+
+
+# A reference-list entry's own number: "[3] …", "(3) …", "3. …" or "3) …".
+_ENTRY_NUMBER_RE = re.compile(r"^\s*(?:\[(\d{1,3})\]|\((\d{1,3})\)|(\d{1,3})[.)])\s+")
+
+
+def reference_numbers(entries: list[str]) -> list[int]:
+    """The citation number of each reference-list entry, in order.
+
+    An entry's own label wins ("[3] Smith…"). Unlabelled entries get their position
+    (1-based): Word's automatic list numbering isn't part of the paragraph text, so
+    the position is the number the reader sees."""
+    numbers: list[int] = []
+    for position, entry in enumerate(entries, start=1):
+        match = _ENTRY_NUMBER_RE.match(entry)
+        label = next((int(g) for g in match.groups() if g), None) if match else None
+        numbers.append(label if label is not None else position)
+    return numbers
+
+
+def compare_numeric(cited: set[int], numbers: list[int]) -> tuple[list[int], list[int]]:
+    """Numeric-style cross-check. Returns (cited numbers with no list entry, sorted;
+    indexes of list entries never cited)."""
+    available = set(numbers)
+    missing = sorted(n for n in cited if n not in available)
+    not_cited = [index for index, number in enumerate(numbers) if number not in cited]
+    return missing, not_cited
 
 
 # ---------------------------------------------------------------------------
@@ -498,7 +533,8 @@ def _apply_repair_result(ref, verdict: dict, repair) -> dict:
 def check_document(docx_bytes: bytes, citation_style: str | None = None) -> dict:
     """Full pipeline: read .docx, find the reference list heading
     (References|Reference List|Bibliography|Rujukan|Bibliografi), parse, look up,
-    classify, run the repair agent on weak results, in-text vs list cross-check,
+    classify, run the repair agent on weak results, in-text vs list cross-check
+    (APA author–year, or [n] numbers when the style is NUMERIC),
     format checks. Returns a report dict (no DB writes — see run_check).
     `citation_style` overrides the citation_style setting when given."""
     import io
@@ -544,25 +580,45 @@ def check_document(docx_bytes: bytes, citation_style: str | None = None) -> dict
             }
         )
 
-    # Step 5: in-text <-> list.
-    intext_keys = find_intext_apa(body_text)
-    missing, not_cited = compare(intext_keys, reference_keys(parsed_refs))
-    report["intext_missing_from_list"] = [
-        {
-            "raw": cit.text,
-            "status": "issue",
-            "issue": f'In-text citation "{cit.text}" has no entry in the reference list.',
-        }
-        for cit in missing
-    ]
-    report["list_not_cited"] = [
-        {
-            "raw": ref.raw,
-            "status": "issue",
-            "issue": "This reference is never cited in the body text.",
-        }
-        for ref in not_cited
-    ]
+    # Step 5: in-text <-> list, in the chapter's citation style.
+    if citation_style == "NUMERIC":
+        numbers = reference_numbers(entries)
+        missing_numbers, uncited_indexes = compare_numeric(find_intext_numeric(body_text), numbers)
+        report["intext_missing_from_list"] = [
+            {
+                "raw": f"[{number}]",
+                "status": "issue",
+                "issue": f"In-text citation [{number}] has no entry in the reference list.",
+            }
+            for number in missing_numbers
+        ]
+        report["list_not_cited"] = [
+            {
+                "raw": entries[index],
+                "status": "issue",
+                "issue": f"Reference [{numbers[index]}] is never cited in the body text.",
+            }
+            for index in uncited_indexes
+        ]
+    else:  # APA author–year
+        intext_keys = find_intext_apa(body_text)
+        missing, not_cited = compare(intext_keys, reference_keys(parsed_refs))
+        report["intext_missing_from_list"] = [
+            {
+                "raw": cit.text,
+                "status": "issue",
+                "issue": f'In-text citation "{cit.text}" has no entry in the reference list.',
+            }
+            for cit in missing
+        ]
+        report["list_not_cited"] = [
+            {
+                "raw": ref.raw,
+                "status": "issue",
+                "issue": "This reference is never cited in the body text.",
+            }
+            for ref in not_cited
+        ]
 
     # Step 6: format checks (APA7 only).
     if citation_style == "APA7":
